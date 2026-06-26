@@ -1,0 +1,26 @@
+# Regenerate the API map and fail CI if the committed copy is out of date.
+# Copy into the *consuming* repo at .github/workflows/api-docs.yml.
+name: API docs
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  api-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Regenerate API map
+        uses: noemaforge/vimanam-action@v1
+        with:
+          spec: openapi.json
+          output: docs/api-map.md
+          detail: summary
+
+      - name: Fail if committed docs are stale
+        run: |
+          git diff --exit-code -- docs/api-map.md \
+            || { echo "::error::docs/api-map.md is out of date — run vimanam and commit the result"; exit 1; }

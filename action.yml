@@ -1,0 +1,107 @@
+name: "vimanam"
+description: "Generate Markdown documentation from an OpenAPI/Swagger JSON spec (no Rust toolchain required)"
+author: "noemaforge"
+branding:
+  icon: "file-text"
+  color: "blue"
+
+inputs:
+  spec:
+    description: "Path to the OpenAPI/Swagger JSON spec"
+    required: true
+  output:
+    description: "Output Markdown file path. Omit to write to stdout."
+    required: false
+    default: ""
+  detail:
+    description: "Detail level: summary | basic | standard | full"
+    required: false
+    default: ""
+  group-by:
+    description: "Grouping mode: service | method | path"
+    required: false
+    default: ""
+  args:
+    description: 'Extra raw CLI args appended verbatim (e.g. "--service-filter Auth --include-auth")'
+    required: false
+    default: ""
+  version:
+    description: "vimanam release tag to install (e.g. v0.6.0)"
+    required: false
+    default: "v0.6.0"
+  token:
+    description: "GitHub token used to download release assets"
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install vimanam
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}
+        RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)    triple=x86_64-unknown-linux-gnu;  ext=tar.xz ;;
+          Linux-ARM64)  triple=aarch64-unknown-linux-gnu; ext=tar.xz ;;
+          macOS-ARM64)  triple=aarch64-apple-darwin;      ext=tar.xz ;;
+          macOS-X64)    triple=x86_64-apple-darwin;       ext=tar.xz ;;
+          Windows-X64)  triple=x86_64-pc-windows-msvc;    ext=zip ;;
+          *)
+            echo "::error::vimanam has no prebuilt binary for ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 1 ;;
+        esac
+        archive="vimanam-${triple}.${ext}"
+        tmp="$(mktemp -d)"
+        echo "Downloading ${archive} @ ${VERSION}"
+        gh release download "${VERSION}" --repo noemaforge/vimanam \
+          --pattern "${archive}" --pattern "${archive}.sha256" --dir "${tmp}"
+        cd "${tmp}"
+        # Verify checksum. Sidecar format is "<hash> *<file>"; the first field is the hash.
+        expected="$(awk '{print $1}' "${archive}.sha256")"
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual="$(sha256sum "${archive}" | awk '{print $1}')"
+        else
+          actual="$(shasum -a 256 "${archive}" | awk '{print $1}')"
+        fi
+        if [ "${expected}" != "${actual}" ]; then
+          echo "::error::checksum mismatch for ${archive} (expected ${expected}, got ${actual})"
+          exit 1
+        fi
+        echo "Checksum verified."
+        # Extract. dist nests the files under a vimanam-<triple>/ directory, so locate the binary.
+        if [ "${ext}" = "zip" ]; then unzip -q "${archive}"; else tar -xf "${archive}"; fi
+        bin="$(find . -type f \( -name vimanam -o -name vimanam.exe \) | head -n1)"
+        if [ -z "${bin}" ]; then
+          echo "::error::vimanam binary not found inside ${archive}"
+          exit 1
+        fi
+        bindir="${tmp}/.bin"
+        mkdir -p "${bindir}"
+        mv "${bin}" "${bindir}/"
+        chmod +x "${bindir}"/* || true
+        echo "${bindir}" >> "${GITHUB_PATH}"
+        echo "Installed $(basename "${bin}") to ${bindir}"
+
+    - name: Run vimanam
+      shell: bash
+      env:
+        SPEC: ${{ inputs.spec }}
+        OUTPUT: ${{ inputs.output }}
+        DETAIL: ${{ inputs.detail }}
+        GROUP_BY: ${{ inputs.group-by }}
+        EXTRA: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        args=()
+        if [ -n "${OUTPUT}" ];   then args+=(-o "${OUTPUT}"); fi
+        if [ -n "${DETAIL}" ];   then args+=(--detail "${DETAIL}"); fi
+        if [ -n "${GROUP_BY}" ]; then args+=(--group-by "${GROUP_BY}"); fi
+        # EXTRA is intentionally left unquoted so multiple args split into words.
+        # shellcheck disable=SC2086
+        vimanam "${SPEC}" ${args[@]+"${args[@]}"} ${EXTRA}
