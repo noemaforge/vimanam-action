@@ -7,12 +7,14 @@ downloads the matching prebuilt release binary, verifies its SHA256 checksum, an
 ## Usage
 
 ```yaml
-- uses: noemaforge/vimanam-action@v1
+- uses: noemaforge/vimanam-action@4599a14c84d9d7bce1ec34ed9f12f3036f06b518 # v1
   with:
     spec: openapi.json
     output: docs/api.md
     detail: full
 ```
+
+> **Pin to a commit SHA, not a tag.** See [Pinning](#pinning) below — it matters for security.
 
 ## Keep docs in sync (staleness gate)
 
@@ -20,7 +22,7 @@ vimanam's output is deterministic, so you can fail CI whenever the committed doc
 the spec:
 
 ```yaml
-- uses: noemaforge/vimanam-action@v1
+- uses: noemaforge/vimanam-action@4599a14c84d9d7bce1ec34ed9f12f3036f06b518 # v1
   with:
     spec: openapi.json
     output: docs/api-map.md
@@ -31,6 +33,38 @@ the spec:
 ```
 
 See [`examples/`](examples/) for complete workflows.
+
+## Pinning
+
+**Always pin GitHub Actions — including this one — to a full 40-character commit SHA, not a
+tag.** Tags like `@v1` are *mutable*: whoever controls the action's repo can move them to point
+at new code at any time. If an action (or one of its maintainers' accounts) is ever compromised,
+an attacker can repoint the tag and your workflow silently runs their code — with access to your
+repo token and secrets. This is a real, recurring supply-chain attack vector.
+
+A commit SHA is **immutable**: it always resolves to the exact code you reviewed. It is currently
+the only way to use an action as an immutable release.
+
+```yaml
+# ✅ pinned — immutable, audit once and trust
+- uses: noemaforge/vimanam-action@4599a14c84d9d7bce1ec34ed9f12f3036f06b518 # v1
+
+# ❌ mutable — the tag can be repointed at any time
+- uses: noemaforge/vimanam-action@v1
+```
+
+Keep the `# v1` trailing comment so the version stays human-readable.
+[Dependabot](https://docs.github.com/code-security/dependabot) and
+[Renovate](https://docs.renovatebot.com/) both understand SHA-pinned actions and will open PRs
+to bump the SHA (and the comment) when a new release lands — so pinning costs you nothing in
+maintenance. Many orgs now [enforce SHA pinning by policy](https://github.blog/changelog/2025-08-15-github-actions-policy-now-supports-blocking-and-sha-pinning-actions/).
+
+Find the SHA for any tag on the [releases page](https://github.com/noemaforge/vimanam-action/releases)
+or with:
+
+```bash
+gh api repos/noemaforge/vimanam-action/commits/v1 --jq .sha
+```
 
 ## Inputs
 
