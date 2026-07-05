@@ -1,6 +1,6 @@
-name: "vimanam"
+name: "vimanam-action"
 description: "Generate Markdown documentation from an OpenAPI/Swagger JSON spec (no Rust toolchain required)"
-author: "noemaforge"
+author: "nrynss"
 branding:
   icon: "file-text"
   color: "blue"
