@@ -9,15 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: ShellCheck
-        run: shellcheck -s bash scripts/*.sh tests/make-fixture-repo.sh
-
-  docs:
-    needs: lint
+  test:
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +17,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
+      - name: ShellCheck
+        if: runner.os == 'Linux'
+        run: shellcheck -s bash scripts/*.sh tests/make-fixture-repo.sh
+
+      # Docs mode (all platforms)
       - name: Generate OpenAPI docs
         uses: ./
         with:
@@ -91,18 +90,9 @@ jobs:
           set -euo pipefail
           grep -q '^# Pets' "${OUTPUT}"
 
-  breaking-check:
-    needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+      # Breaking-check mode (not supported on Windows runners)
       - name: Create the fixture repository
+        if: runner.os != 'Windows'
         id: fixture
         shell: bash
         env:
@@ -115,6 +105,7 @@ jobs:
           echo "head=${head}" >> "${GITHUB_OUTPUT}"
 
       - name: Gate OpenAPI (report only)
+        if: runner.os != 'Windows'
         id: gate-openapi
         uses: ./
         with:
@@ -126,6 +117,7 @@ jobs:
           report: true
           fail-on-breaking: false
       - name: Check OpenAPI outputs and reports
+        if: runner.os != 'Windows'
         shell: bash
         env:
           BREAKING: ${{ steps.gate-openapi.outputs.breaking }}
@@ -139,6 +131,7 @@ jobs:
           grep -q '"schema_version": 2' "${JSON_REPORT}"
 
       - name: Gate Protobuf (report only)
+        if: runner.os != 'Windows'
         id: gate-protobuf
         uses: ./
         with:
@@ -151,6 +144,7 @@ jobs:
           report: true
           fail-on-breaking: false
       - name: Check Protobuf outputs and reports
+        if: runner.os != 'Windows'
         shell: bash
         env:
           BREAKING: ${{ steps.gate-protobuf.outputs.breaking }}
@@ -164,6 +158,7 @@ jobs:
           grep -q '"schema_version": 2' "${JSON_REPORT}"
 
       - name: Gate GraphQL (report only)
+        if: runner.os != 'Windows'
         id: gate-graphql
         uses: ./
         with:
@@ -175,6 +170,7 @@ jobs:
           report: true
           fail-on-breaking: false
       - name: Check GraphQL outputs and reports
+        if: runner.os != 'Windows'
         shell: bash
         env:
           BREAKING: ${{ steps.gate-graphql.outputs.breaking }}
@@ -188,6 +184,7 @@ jobs:
           grep -q '"schema_version": 2' "${JSON_REPORT}"
 
       - name: Breaking changes must fail the step
+        if: runner.os != 'Windows'
         id: enforced
         continue-on-error: true
         uses: ./
@@ -197,6 +194,7 @@ jobs:
           base-ref: ${{ steps.fixture.outputs.base }}
           spec: api/openapi.json
       - name: Assert the gate failed on the breaking change
+        if: runner.os != 'Windows'
         shell: bash
         env:
           OUTCOME: ${{ steps.enforced.outcome }}
@@ -209,6 +207,7 @@ jobs:
           fi
           test "${BREAKING}" -ge 1 || { echo "::error::breaking count is '${BREAKING}'"; exit 1; }
       - name: No changes must pass
+        if: runner.os != 'Windows'
         uses: ./
         with:
           mode: breaking-check
