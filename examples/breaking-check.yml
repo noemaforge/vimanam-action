@@ -1,0 +1,39 @@
+# Fail pull requests that introduce breaking API changes, and keep the reports.
+# Copy into the *consuming* repo at .github/workflows/api-compat.yml.
+name: API compatibility gate
+
+on:
+  pull_request:
+    paths:
+      - "api/**"
+      - "proto/**"
+
+permissions:
+  contents: read
+  pull-requests: write # for the pull request comment (comment: true)
+
+jobs:
+  breaking-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the base commit must be in the local history
+
+      - name: Check for breaking API changes
+        id: vimanam
+        uses: noemaforge/vimanam-action@db642c608debb2121f7d44fa6e7fcf46546fd9fc # v2
+        with:
+          mode: breaking-check
+          spec: api/openapi.yaml
+          report: true
+          comment: true
+
+      - name: Keep the reports
+        if: always() && steps.vimanam.outputs.json-report != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vimanam-reports
+          path: |
+            ${{ steps.vimanam.outputs.json-report }}
+            ${{ steps.vimanam.outputs.markdown-report }}

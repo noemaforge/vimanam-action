@@ -11,14 +11,16 @@ jobs:
   api-docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Regenerate API map
-        uses: noemaforge/vimanam-action@4599a14c84d9d7bce1ec34ed9f12f3036f06b518 # v1
+        uses: noemaforge/vimanam-action@db642c608debb2121f7d44fa6e7fcf46546fd9fc # v2
         with:
+          mode: docs
           spec: openapi.json
           output: docs/api-map.md
           detail: summary
+          version: v2.5.0
 
       - name: Fail if committed docs are stale
         run: |
