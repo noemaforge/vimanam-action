@@ -1,107 +1,177 @@
 name: "vimanam-action"
-description: "Generate Markdown documentation from an OpenAPI/Swagger JSON spec (no Rust toolchain required)"
+description: "Gate pull requests on breaking API changes (OpenAPI, Protobuf, GraphQL) or generate Markdown docs from a spec, with prebuilt vimanam release binaries (no Rust toolchain required)"
 author: "nrynss"
 branding:
   icon: "file-text"
   color: "blue"
 
 inputs:
+  mode:
+    description: "docs (generate Markdown from one spec) | breaking-check (diff the spec between a base revision and HEAD and fail on breaking changes)"
+    required: false
+    default: "docs"
   spec:
-    description: "Path to the OpenAPI/Swagger JSON spec"
+    description: "docs: path to the spec. breaking-check: repository-relative path of the spec at HEAD (its renames are followed back to the base revision)"
     required: true
+  working-directory:
+    description: "Directory to run vimanam in. In breaking-check mode it selects the Git repository; spec and proto-path are relative to that repository's root"
+    required: false
+    default: "."
+  format:
+    description: "breaking-check: auto | openapi | protobuf | graphql. auto picks by file extension (.proto and descriptor sets: protobuf; .graphql/.graphqls: graphql; anything else: openapi)"
+    required: false
+    default: "auto"
+  base-ref:
+    description: "breaking-check: the base revision (commit SHA, branch or tag). Defaults to the pull request base SHA, or the event's 'before' SHA on push. Requires history: check out with fetch-depth: 0"
+    required: false
+    default: ""
+  proto-path:
+    description: "Protobuf import root (-I), one per line. docs: relative to the working directory. breaking-check: repository-relative"
+    required: false
+    default: ""
+  contract:
+    description: "breaking-check: JSON contract version (1 is OpenAPI-only)"
+    required: false
+    default: "2"
+  breaking:
+    description: "breaking-check, protobuf: which compatibility dimensions fail the gate: all | wire | source"
+    required: false
+    default: "all"
+  omit-surfaces:
+    description: "breaking-check: omit the full contract surfaces from the JSON report (contract 2 only)"
+    required: false
+    default: "true"
+  exact-paths:
+    description: "breaking-check, OpenAPI: report a moved operation as removed plus added"
+    required: false
+    default: "false"
+  exclude-extension:
+    description: "breaking-check, OpenAPI: operations to drop before diffing, one KEY=VALUE per line (for example x-internal=true)"
+    required: false
+    default: ""
+  include-extensions:
+    description: "breaking-check, OpenAPI JSON (contract 2): comma-separated x-* extensions to attach to report entries"
+    required: false
+    default: ""
+  report:
+    description: "breaking-check: append the spec hygiene Deltas section to the reports"
+    required: false
+    default: "false"
+  fail-on-breaking:
+    description: "breaking-check: fail the step (exit 3) when breaking changes are found. false turns them into a warning"
+    required: false
+    default: "true"
+  comment:
+    description: "breaking-check: post or update one pull request comment with the Markdown report (needs pull-requests: write)"
+    required: false
+    default: "false"
+  extra-args:
+    description: "Extra CLI arguments, one per line, passed through unchanged (docs and breaking-check)"
+    required: false
+    default: ""
   output:
-    description: "Output Markdown file path. Omit to write to stdout."
+    description: "docs: output Markdown file path. Omit to write to stdout."
     required: false
     default: ""
   detail:
-    description: "Detail level: summary | basic | standard | full"
+    description: "docs: detail level: summary | basic | standard | full"
     required: false
     default: ""
   group-by:
-    description: "Grouping mode: service | method | path"
+    description: "docs: grouping mode: service | method | path"
     required: false
     default: ""
   args:
-    description: 'Extra raw CLI args appended verbatim (e.g. "--service-filter Auth --include-auth")'
+    description: "docs, deprecated: whitespace-split CLI args (no quoting). Prefer extra-args"
     required: false
     default: ""
   version:
-    description: "vimanam release tag to install (e.g. v0.6.0)"
+    description: "vimanam release tag to install, exact (for example v2.5.0)"
     required: false
-    default: "v0.6.0"
+    default: "v2.5.0"
+  verify-attestation:
+    description: "Verify the GitHub build-provenance attestation of the release archive (required for v2.5.0 and later; the SHA-256 checksum is always verified)"
+    required: false
+    default: "true"
   token:
-    description: "GitHub token used to download release assets"
+    description: "GitHub token used to download release assets, verify attestations and post pull request comments"
     required: false
     default: ${{ github.token }}
+
+outputs:
+  breaking:
+    description: "breaking-check: number of breaking changes"
+    value: ${{ steps.breaking-check.outputs.breaking }}
+  non_breaking:
+    description: "breaking-check: number of non-breaking changes"
+    value: ${{ steps.breaking-check.outputs.non_breaking }}
+  review:
+    description: "breaking-check: number of changes that need review"
+    value: ${{ steps.breaking-check.outputs.review }}
+  json-report:
+    description: "breaking-check: path of the JSON report"
+    value: ${{ steps.breaking-check.outputs.json-report }}
+  markdown-report:
+    description: "breaking-check: path of the Markdown report"
+    value: ${{ steps.breaking-check.outputs.markdown-report }}
 
 runs:
   using: "composite"
   steps:
+    - name: Validate mode
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        case "${MODE}" in
+          docs | breaking-check) ;;
+          *) echo "::error::mode must be docs or breaking-check (got '${MODE}')"; exit 1 ;;
+        esac
+
     - name: Install vimanam
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
-        GH_TOKEN: ${{ inputs.token }}
+        VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        GH_TOKEN: ${{ inputs.token || github.token }}
         RUNNER_OS: ${{ runner.os }}
         RUNNER_ARCH: ${{ runner.arch }}
-      run: |
-        set -euo pipefail
-        case "${RUNNER_OS}-${RUNNER_ARCH}" in
-          Linux-X64)    triple=x86_64-unknown-linux-gnu;  ext=tar.xz ;;
-          Linux-ARM64)  triple=aarch64-unknown-linux-gnu; ext=tar.xz ;;
-          macOS-ARM64)  triple=aarch64-apple-darwin;      ext=tar.xz ;;
-          macOS-X64)    triple=x86_64-apple-darwin;       ext=tar.xz ;;
-          Windows-X64)  triple=x86_64-pc-windows-msvc;    ext=zip ;;
-          *)
-            echo "::error::vimanam has no prebuilt binary for ${RUNNER_OS}/${RUNNER_ARCH}"
-            exit 1 ;;
-        esac
-        archive="vimanam-${triple}.${ext}"
-        tmp="$(mktemp -d)"
-        echo "Downloading ${archive} @ ${VERSION}"
-        gh release download "${VERSION}" --repo noemaforge/vimanam \
-          --pattern "${archive}" --pattern "${archive}.sha256" --dir "${tmp}"
-        cd "${tmp}"
-        # Verify checksum. Sidecar format is "<hash> *<file>"; the first field is the hash.
-        expected="$(awk '{print $1}' "${archive}.sha256")"
-        if command -v sha256sum >/dev/null 2>&1; then
-          actual="$(sha256sum "${archive}" | awk '{print $1}')"
-        else
-          actual="$(shasum -a 256 "${archive}" | awk '{print $1}')"
-        fi
-        if [ "${expected}" != "${actual}" ]; then
-          echo "::error::checksum mismatch for ${archive} (expected ${expected}, got ${actual})"
-          exit 1
-        fi
-        echo "Checksum verified."
-        # Extract. dist nests the files under a vimanam-<triple>/ directory, so locate the binary.
-        if [ "${ext}" = "zip" ]; then unzip -q "${archive}"; else tar -xf "${archive}"; fi
-        bin="$(find . -type f \( -name vimanam -o -name vimanam.exe \) | head -n1)"
-        if [ -z "${bin}" ]; then
-          echo "::error::vimanam binary not found inside ${archive}"
-          exit 1
-        fi
-        bindir="${tmp}/.bin"
-        mkdir -p "${bindir}"
-        mv "${bin}" "${bindir}/"
-        chmod +x "${bindir}"/* || true
-        echo "${bindir}" >> "${GITHUB_PATH}"
-        echo "Installed $(basename "${bin}") to ${bindir}"
+      run: bash "${GITHUB_ACTION_PATH}/scripts/install.sh"
 
-    - name: Run vimanam
+    - name: Generate docs
+      if: inputs.mode == 'docs'
       shell: bash
+      working-directory: ${{ inputs.working-directory || '.' }}
       env:
         SPEC: ${{ inputs.spec }}
         OUTPUT: ${{ inputs.output }}
         DETAIL: ${{ inputs.detail }}
         GROUP_BY: ${{ inputs.group-by }}
-        EXTRA: ${{ inputs.args }}
-      run: |
-        set -euo pipefail
-        args=()
-        if [ -n "${OUTPUT}" ];   then args+=(-o "${OUTPUT}"); fi
-        if [ -n "${DETAIL}" ];   then args+=(--detail "${DETAIL}"); fi
-        if [ -n "${GROUP_BY}" ]; then args+=(--group-by "${GROUP_BY}"); fi
-        # EXTRA is intentionally left unquoted so multiple args split into words.
-        # shellcheck disable=SC2086
-        vimanam "${SPEC}" ${args[@]+"${args[@]}"} ${EXTRA}
+        PROTO_PATH: ${{ inputs.proto-path }}
+        ARGS: ${{ inputs.args }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/docs.sh"
+
+    - name: Check for breaking changes
+      id: breaking-check
+      if: inputs.mode == 'breaking-check'
+      shell: bash
+      working-directory: ${{ inputs.working-directory || '.' }}
+      env:
+        SPEC: ${{ inputs.spec }}
+        BASE_REF: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.before }}
+        FORMAT: ${{ inputs.format }}
+        PROTO_PATH: ${{ inputs.proto-path }}
+        CONTRACT: ${{ inputs.contract }}
+        BREAKING: ${{ inputs.breaking }}
+        OMIT_SURFACES: ${{ inputs.omit-surfaces }}
+        EXACT_PATHS: ${{ inputs.exact-paths }}
+        EXCLUDE_EXTENSION: ${{ inputs.exclude-extension }}
+        INCLUDE_EXTENSIONS: ${{ inputs.include-extensions }}
+        REPORT: ${{ inputs.report }}
+        FAIL_ON_BREAKING: ${{ inputs.fail-on-breaking }}
+        COMMENT: ${{ inputs.comment }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+        GH_TOKEN: ${{ inputs.token || github.token }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/breaking-check.sh"

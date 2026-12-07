@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package pets.v1;
+
+service PetService {
+  rpc GetPet(GetPetRequest) returns (Pet);
+}
+
+message GetPetRequest {
+  string id = 1;
+}
+
+message Pet {
+  string id = 1;
+  string name = 2;
+  string age = 3;
+}
