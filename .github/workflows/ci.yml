@@ -22,54 +22,68 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        format: [openapi, protobuf, graphql]
-        include:
-          - format: openapi
-            spec: tests/fixtures/base/openapi.json
-            proto-path: ""
-            expect: listPets
-          - format: protobuf
-            spec: tests/fixtures/base/pets.proto
-            proto-path: tests/fixtures/base
-            expect: PetService
-          - format: graphql
-            spec: tests/fixtures/base/schema.graphql
-            proto-path: ""
-            expect: Query.pet
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Generate docs from the fixture spec
+
+      - name: Generate OpenAPI docs
         uses: ./
         with:
           mode: docs
-          spec: ${{ matrix.spec }}
-          proto-path: ${{ matrix.proto-path }}
-          output: ${{ runner.temp }}/api-${{ matrix.format }}.md
+          spec: tests/fixtures/base/openapi.json
+          output: ${{ runner.temp }}/api-openapi.md
           detail: summary
           extra-args: |
             --include-auth
-      - name: Check the generated Markdown
+      - name: Check OpenAPI docs
         shell: bash
         env:
-          OUTPUT: ${{ runner.temp }}/api-${{ matrix.format }}.md
-          EXPECT: ${{ matrix.expect }}
+          OUTPUT: ${{ runner.temp }}/api-openapi.md
         run: |
           set -euo pipefail
-          grep -q "${EXPECT}" "${OUTPUT}"
+          grep -q 'listPets' "${OUTPUT}"
 
-  docs-default-mode:
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Generate Protobuf docs
+        uses: ./
+        with:
+          mode: docs
+          spec: tests/fixtures/base/pets.proto
+          proto-path: tests/fixtures/base
+          output: ${{ runner.temp }}/api-protobuf.md
+          detail: summary
+          extra-args: |
+            --include-auth
+      - name: Check Protobuf docs
+        shell: bash
+        env:
+          OUTPUT: ${{ runner.temp }}/api-protobuf.md
+        run: |
+          set -euo pipefail
+          grep -q 'PetService' "${OUTPUT}"
+
+      - name: Generate GraphQL docs
+        uses: ./
+        with:
+          mode: docs
+          spec: tests/fixtures/base/schema.graphql
+          output: ${{ runner.temp }}/api-graphql.md
+          detail: summary
+          extra-args: |
+            --include-auth
+      - name: Check GraphQL docs
+        shell: bash
+        env:
+          OUTPUT: ${{ runner.temp }}/api-graphql.md
+        run: |
+          set -euo pipefail
+          grep -q 'Query.pet' "${OUTPUT}"
+
       - name: Omitted mode runs docs mode
-        id: default
         uses: ./
         with:
           spec: tests/fixtures/base/openapi.json
           output: ${{ runner.temp }}/default-mode.md
-      - name: Check the generated Markdown
+      - name: Check default-mode docs
         shell: bash
         env:
           OUTPUT: ${{ runner.temp }}/default-mode.md
@@ -83,17 +97,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        format: [openapi, protobuf, graphql]
-        include:
-          - format: openapi
-            spec: api/openapi.json
-            proto-path: ""
-          - format: protobuf
-            spec: proto/pets.proto
-            proto-path: proto
-          - format: graphql
-            spec: api/schema.graphql
-            proto-path: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,28 +105,32 @@ jobs:
       - name: Create the fixture repository
         id: fixture
         shell: bash
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixture-repo
         run: |
           set -euo pipefail
-          base="$(bash tests/make-fixture-repo.sh "${RUNNER_TEMP}/fixture-repo")"
+          base="$(bash tests/make-fixture-repo.sh "${FIXTURE_DIR}")"
+          head="$(git -C "${FIXTURE_DIR}" rev-parse HEAD)"
           echo "base=${base}" >> "${GITHUB_OUTPUT}"
-      - name: Gate on breaking changes (report only)
-        id: gate
+          echo "head=${head}" >> "${GITHUB_OUTPUT}"
+
+      - name: Gate OpenAPI (report only)
+        id: gate-openapi
         uses: ./
         with:
           mode: breaking-check
           working-directory: ${{ runner.temp }}/fixture-repo
           base-ref: ${{ steps.fixture.outputs.base }}
-          spec: ${{ matrix.spec }}
-          format: ${{ matrix.format }}
-          proto-path: ${{ matrix.proto-path }}
+          spec: api/openapi.json
+          format: openapi
           report: true
           fail-on-breaking: false
-      - name: Check outputs and reports
+      - name: Check OpenAPI outputs and reports
         shell: bash
         env:
-          BREAKING: ${{ steps.gate.outputs.breaking }}
-          JSON_REPORT: ${{ steps.gate.outputs.json-report }}
-          MARKDOWN_REPORT: ${{ steps.gate.outputs.markdown-report }}
+          BREAKING: ${{ steps.gate-openapi.outputs.breaking }}
+          JSON_REPORT: ${{ steps.gate-openapi.outputs.json-report }}
+          MARKDOWN_REPORT: ${{ steps.gate-openapi.outputs.markdown-report }}
         run: |
           set -euo pipefail
           test "${BREAKING}" -ge 1
@@ -131,24 +138,57 @@ jobs:
           test -s "${MARKDOWN_REPORT}"
           grep -q '"schema_version": 2' "${JSON_REPORT}"
 
-  gate-enforcement:
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Gate Protobuf (report only)
+        id: gate-protobuf
+        uses: ./
         with:
-          fetch-depth: 0
-      - name: Create the fixture repository
-        id: fixture
+          mode: breaking-check
+          working-directory: ${{ runner.temp }}/fixture-repo
+          base-ref: ${{ steps.fixture.outputs.base }}
+          spec: proto/pets.proto
+          format: protobuf
+          proto-path: proto
+          report: true
+          fail-on-breaking: false
+      - name: Check Protobuf outputs and reports
         shell: bash
+        env:
+          BREAKING: ${{ steps.gate-protobuf.outputs.breaking }}
+          JSON_REPORT: ${{ steps.gate-protobuf.outputs.json-report }}
+          MARKDOWN_REPORT: ${{ steps.gate-protobuf.outputs.markdown-report }}
         run: |
           set -euo pipefail
-          base="$(bash tests/make-fixture-repo.sh "${RUNNER_TEMP}/fixture-repo")"
-          head="$(git -C "${RUNNER_TEMP}/fixture-repo" rev-parse HEAD)"
-          echo "base=${base}" >> "${GITHUB_OUTPUT}"
-          echo "head=${head}" >> "${GITHUB_OUTPUT}"
+          test "${BREAKING}" -ge 1
+          test -s "${JSON_REPORT}"
+          test -s "${MARKDOWN_REPORT}"
+          grep -q '"schema_version": 2' "${JSON_REPORT}"
+
+      - name: Gate GraphQL (report only)
+        id: gate-graphql
+        uses: ./
+        with:
+          mode: breaking-check
+          working-directory: ${{ runner.temp }}/fixture-repo
+          base-ref: ${{ steps.fixture.outputs.base }}
+          spec: api/schema.graphql
+          format: graphql
+          report: true
+          fail-on-breaking: false
+      - name: Check GraphQL outputs and reports
+        shell: bash
+        env:
+          BREAKING: ${{ steps.gate-graphql.outputs.breaking }}
+          JSON_REPORT: ${{ steps.gate-graphql.outputs.json-report }}
+          MARKDOWN_REPORT: ${{ steps.gate-graphql.outputs.markdown-report }}
+        run: |
+          set -euo pipefail
+          test "${BREAKING}" -ge 1
+          test -s "${JSON_REPORT}"
+          test -s "${MARKDOWN_REPORT}"
+          grep -q '"schema_version": 2' "${JSON_REPORT}"
+
       - name: Breaking changes must fail the step
-        id: breaking
+        id: enforced
         continue-on-error: true
         uses: ./
         with:
@@ -157,17 +197,16 @@ jobs:
           base-ref: ${{ steps.fixture.outputs.base }}
           spec: api/openapi.json
       - name: Assert the gate failed on the breaking change
-        if: steps.breaking.outcome != 'failure'
-        shell: bash
-        run: |
-          echo "::error::breaking changes did not fail the step"
-          exit 1
-      - name: Assert the breaking count was reported
         shell: bash
         env:
-          BREAKING: ${{ steps.breaking.outputs.breaking }}
+          OUTCOME: ${{ steps.enforced.outcome }}
+          BREAKING: ${{ steps.enforced.outputs.breaking }}
         run: |
           set -euo pipefail
+          if [ "${OUTCOME}" != "failure" ]; then
+            echo "::error::breaking changes did not fail the step"
+            exit 1
+          fi
           test "${BREAKING}" -ge 1 || { echo "::error::breaking count is '${BREAKING}'"; exit 1; }
       - name: No changes must pass
         uses: ./
