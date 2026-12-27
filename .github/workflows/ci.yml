@@ -265,5 +265,5 @@ jobs:
           set -euo pipefail
           test -s "${TEST_MERGE_REPORT}"
           test -s "${HEAD_REPORT}"
-          # Checked out with one commit: the action fetched its parent.
-          git -C test-merge rev-parse --verify 'HEAD^1'
+          # Checked out with one commit. The action needed more, and put it back.
+          test "$(git -C test-merge rev-list --count HEAD)" = 1

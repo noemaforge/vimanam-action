@@ -123,6 +123,32 @@ git checkout -q --orphan unrelated
 unrelated="$(save "unrelated")"
 git push -q "${base_repo}" "${unrelated}:refs/pull/6/head"
 
+# #7: merged into the branch "release" with a merge commit, and "release" moved on.
+# Its head has a breaking change.
+git checkout -q -b late "${old_base}"
+spec head
+late="$(save "breaking change")"
+git checkout -q -b release "${old_base}"
+release_before="$(note release-1)"
+merge "${late}" >/dev/null
+note release-2 >/dev/null
+git push -q "${base_repo}" release "${late}:refs/pull/7/head"
+
+# #8: the same change, squashed into the branch "squashed".
+git checkout -q -b squashed "${old_base}"
+spec head
+squashed="$(save "breaking change (#8)")"
+git push -q "${base_repo}" squashed "${late}:refs/pull/8/head"
+
+# A merge of the head of #1 into a branch that is not the base branch.
+git checkout -q -b other main
+note other >/dev/null
+other_merge="$(merge "${topic}")"
+git push -q "${base_repo}" other
+
+git tag -m "a tag" a-tag "${new_base}"
+git push -q "${base_repo}" a-tag
+
 # A base branch with a name that a careless script would run.
 # shellcheck disable=SC2016 # not expanded on purpose
 hostile='rel;$(touch${IFS}pwned)`touch${IFS}pwned`'
@@ -161,6 +187,7 @@ clone() {
 event() {
   name="$1" sha="$2" input="" spec_path="${SPEC_PATH}"
   pr_number="" pr_head="" pr_base="" pr_base_ref="" before="" group_base=""
+  pr_commits="" pr_merged="" pr_merge_sha="" settings=(TESTED=1)
 }
 
 # pr NUMBER HEAD: pull request values, with a base.sha from before the base moved on
@@ -171,12 +198,13 @@ pr() {
 run() {
   status=0
   : > "${dest}/output"
-  env GITHUB_EVENT_NAME="${name}" GITHUB_SHA="${sha}" GITHUB_REPOSITORY=Acme/pets \
-    GITHUB_SERVER_URL="file://${dest}/web" GITHUB_OUTPUT="${dest}/output" GITHUB_STEP_SUMMARY= \
+  env GITHUB_EVENT_NAME="${name}" GITHUB_SHA="${sha}" GITHUB_REPOSITORY=acme/pets \
+    GITHUB_SERVER_URL="file://${server}" GITHUB_OUTPUT="${dest}/output" GITHUB_STEP_SUMMARY= \
     RUNNER_TEMP="${dest}" SPEC="${spec_path}" BASE_REF="${input}" PR_NUMBER="${pr_number}" \
     PR_HEAD_SHA="${pr_head}" PR_BASE_SHA="${pr_base}" PR_BASE_REF="${pr_base_ref}" \
     EVENT_BEFORE="${before}" MERGE_GROUP_BASE_SHA="${group_base}" \
-    bash "${check}" > "${log}" 2>&1 || status=$?
+    PR_COMMITS="${pr_commits}" PR_MERGED="${pr_merged}" PR_MERGE_COMMIT_SHA="${pr_merge_sha}" \
+    "${settings[@]}" bash "${check}" > "${log}" 2>&1 || status=$?
 }
 
 # expect TITLE STATUS TEXT...: run the check and compare its exit status and log
@@ -209,10 +237,17 @@ holds() {
   fi
 }
 
-# GITHUB_SERVER_URL in `run` is this link, so a fetch from the base repository's own
-# URL can be told from a fetch from origin. The repository name differs in case.
-mkdir -p "${dest}/web"
-ln -s "${server}/acme" "${dest}/web/Acme"
+# The base repository cannot be read between these two.
+offline() { mv "${base_repo}" "${base_repo}.away"; }
+online() { mv "${base_repo}.away" "${base_repo}"; }
+
+# What a later step sees of the clone
+clone_state() {
+  git for-each-ref
+  git rev-list --all | sort
+  git rev-list --count HEAD
+  cat .git/shallow .git/FETCH_HEAD 2>/dev/null || true
+}
 
 readonly DEPTH_ADVICE="fetch-depth: 0"
 
@@ -251,8 +286,38 @@ expect "test merge of criss-cross history" 0 "Base revision: ${cross} (HEAD is t
 clone 1 refs/pull/1/merge
 event pull_request "${topic_merge}"
 pr 1 "${topic}"
-git remote set-url origin "file://${dest}/gone/acme/pets"
+offline
 expect "test merge at depth 1 that cannot be fetched" 1 "too shallow" "${DEPTH_ADVICE}"
+online
+
+# Without refs/remotes/pull/1/merge, only GITHUB_SHA identifies the test merge.
+clone 1 "${topic_merge}"
+expect "test merge that only GITHUB_SHA identifies" 0 "Base revision: ${new_base} (HEAD is the test merge commit"
+
+clone 0 "${other_merge}"
+expect "a merge of the pull request head that is not the test merge" 0 "Base revision: ${new_base} (HEAD is not the test merge commit"
+
+clone 1 refs/pull/1/merge
+git fetch -q --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+git config remote.origin.tagOpt --tags
+clone_state > "${dest}/before"
+holds "the clone has the history of the base branch" test "$(git rev-list --count origin/main)" = 2
+expect "test merge at depth 1, base branch fetched separately" 0 "Fetching the parents" "Base revision: ${new_base}"
+clone_state > "${dest}/after"
+holds "the clone is as deep as before, with the same refs" cmp "${dest}/before" "${dest}/after"
+spec_path=missing.json
+expect "a check that fails after fetching" 1 "Fetching the parents" "vimanam diff failed"
+clone_state > "${dest}/after"
+holds "the clone is as deep as before when the check fails" cmp "${dest}/before" "${dest}/after"
+
+clone 1 refs/pull/1/merge
+event pull_request "${topic_merge}"
+pr 1 "${topic}"
+expect "one job, first check" 0 "Base revision: ${new_base}"
+expect "one job, second check" 0 "Base revision: ${new_base}"
+git fetch -q --no-tags --depth=2 origin "${topic}"
+git checkout -q --detach "${topic}"
+expect "one job, then the pull request head" 0 "Base revision: ${old_base}"
 
 # --- Pull requests, something else checked out --------------------------------------
 
@@ -271,6 +336,13 @@ clone 2 "${topic}"
 event pull_request "${topic_merge}"
 pr 1 "${topic}"
 expect "pull request head at a sufficient depth" 0 "Base revision: ${old_base} (HEAD is not the test merge commit"
+
+clone 2 "${topic}"
+git config remote.origin.tagOpt --tags
+clone_state > "${dest}/before"
+expect "pull request head at a sufficient depth, base branch fetched" 0 "Fetching the base branch main" "Base revision: ${old_base}"
+clone_state > "${dest}/after"
+holds "fetching the base branch leaves refs and depth alone" cmp "${dest}/before" "${dest}/after"
 
 clone 1 "${topic}"
 event pull_request "${topic_merge}"
@@ -292,6 +364,55 @@ event pull_request "${updated_merge}"
 pr 2 "${updated}"
 expect "a fork's own, older main is not the base branch" 0 "Base revision: ${new_base} (HEAD is not the test merge commit"
 holds "a full clone stays full" test "$(git rev-parse --is-shallow-repository)" = false
+
+# A reused workspace: origin/main is from an earlier run, older than the fork point.
+clone 0 "${updated}"
+event pull_request "${updated_merge}"
+pr 2 "${updated}"
+git update-ref refs/remotes/origin/main "${old_base}"
+expect "an old origin/main is not the base branch" 0 "Base revision: ${new_base} (HEAD is not the test merge commit"
+offline
+expect "an old origin/main is not used when the base branch cannot be read" 1 "could not read the base branch main" "Set base-ref"
+printf "%s\t\tbranch 'main' of file://%s\n" "${old_base}" "${server}/acme/pets" > .git/FETCH_HEAD
+expect "an old fetch of the base branch is not used either" 1 "could not read the base branch main"
+online
+
+# As actions/checkout with fetch-depth: 0 does for a branch or a pull request ref.
+git fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/2/head:refs/remotes/pull/2/head'
+offline
+expect "the base branch from the same fetch as HEAD, without access" 0 \
+  "::warning::Could not read the base branch main. Using it as this checkout fetched it, at ${new_base}." \
+  "Base revision: ${new_base} (HEAD is not the test merge commit"
+online
+
+pr_base_ref=deleted
+expect "a base branch that does not exist" 1 "could not read the base branch deleted" "deleted or renamed" "Set base-ref"
+
+clone 0 refs/heads/other
+event pull_request "${topic_merge}"
+pr 2 "${updated}"
+expect "HEAD without the pull request" 0 "::warning::HEAD does not contain the head of pull request #2"
+clone 2 "${renamed}"
+pr_base="${new_base}"
+spec_path="api specs/renamed.json"
+expect "HEAD perhaps without the pull request" 0 "::warning::HEAD may not contain the head of pull request #2"
+
+clone 0 "${late}"
+event pull_request "${topic_merge}"
+pr 7 "${late}"
+pr_base_ref=release
+expect "a pull request that was merged meanwhile" 3 "Base revision: ${old_base} (HEAD is not the test merge commit" "merged HEAD)"
+pr_base="${release_before}"
+expect "the same, with the newest base.sha" 3 "Base revision: ${old_base} (HEAD is not the test merge commit"
+
+clone 1 refs/heads/squashed
+event pull_request "${squashed}"
+pr 8 "${late}"
+pr_base_ref=squashed pr_merged=true pr_merge_sha="${squashed}" pr_commits=1
+expect "closed after one commit was squashed" 3 "Base revision: ${old_base} (HEAD is the commit that merged pull request #8"
+clone 0 refs/heads/squashed
+pr_commits=2
+expect "closed after several commits: squashed or rebased is unknown" 1 "already part of the base branch squashed"
 
 clone 0 "${crossed}"
 event pull_request "${crossed_merge}"
@@ -331,7 +452,7 @@ expect "a base branch that is not a branch name" 1 "pull_request.base.ref is not
 clone 0 refs/heads/main
 event pull_request_target "${new_base}"
 pr 1 "${topic}"
-expect "pull_request_target with the default checkout" 1 "pull_request_target checks out the base repository's own branch"
+expect "pull_request_target with the default checkout" 1 "pull_request_target checks out the default branch"
 
 clone 0 "${topic}"
 expect "pull_request_target with the pull request head" 0 "Base revision: ${old_base} (HEAD is not the test merge commit"
@@ -366,6 +487,39 @@ event workflow_dispatch "${topic_merge}"
 expect "an event without a base" 1 "base-ref is required"
 input=refs/remotes/origin/main
 expect "an event without a base, but with base-ref" 0 "Base revision: ${new_base} (the base-ref input)"
+
+# --- The repository ------------------------------------------------------------------
+
+clone 0 "${topic}"
+event pull_request "${topic_merge}"
+pr 1 "${topic}"
+settings=(GIT_TEST_ASSUME_DIFFERENT_OWNER=1)
+expect "a repository of another user" 1 "another user owns it" "safe.directory"
+settings=(TESTED=1)
+
+git init -q --bare layout
+mkdir -p partial/sub
+echo "ref: refs/heads/main" > partial/HEAD
+echo "../layout" > partial/commondir
+cd layout
+expect "only the repository that contains the checkout is used" 1 "layout of a Git repository"
+cd ../partial/sub
+expect "the same from a directory further down" 1 "layout of a Git repository"
+cd "${work}"
+mkdir -p plain
+cd plain
+expect "a plain subdirectory works" 0 "Base revision: ${old_base}"
+cd "${work}"
+
+# Every Git process gets the setting, next to those of the workflow, but no token.
+mkdir -p "${dest}/bin"
+# shellcheck disable=SC2016 # not expanded on purpose
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "git: $(git config safe.bareRepository) $(git config my.setting) ${GH_TOKEN-no token}"' \
+  'exit 9' > "${dest}/bin/vimanam"
+chmod +x "${dest}/bin/vimanam"
+settings=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=my.setting GIT_CONFIG_VALUE_0=kept GH_TOKEN=test "PATH=${dest}/bin:${PATH}")
+expect "the environment of vimanam and Git" 1 "git: explicit kept no token"
 
 if [ "${failures}" -gt 0 ]; then
   echo "::error::${failures} base revision test(s) failed"

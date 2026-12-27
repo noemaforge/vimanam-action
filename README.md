@@ -77,11 +77,15 @@ when `comment: true`.
 | --- | --- | --- |
 | `pull_request` | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into |
 | `pull_request` | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
-| `pull_request_target` | the base repository's branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
-| `pull_request_target` | the pull request | as for `pull_request` |
+| `pull_request_target` | the default branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
+| `pull_request_target` | the pull request | as for `pull_request`. Read [the warning](#limitations) first |
 | `merge_group` | any | the event's `base_sha` |
 | `push` | any | the event's `before`. The check is skipped when the push creates a branch |
 | others | any | none: set `base-ref` |
+
+If the pull request is already merged and `HEAD` is part of the base branch, the action uses the base branch
+as it was before that merge. It does this for a merge commit, and in a `closed` event also for a pull request
+of one commit that was squashed or rebased. In other cases the step fails and asks for `base-ref`.
 
 The log names the base and the reason, for example
 `Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.
@@ -97,17 +101,25 @@ request with `base.sha`. With that commit, set `base-ref: HEAD^1` and keep the d
 
 - For a test merge commit, the action fetches the missing parent commits itself. This also works with the
   default depth of 1. If the pull request renames the spec in several steps, use `fetch-depth: 0`.
-- For anything else on a pull request, the clone must go back far enough to be sure of the merge base. The
-  action fetches the base branch if the clone reaches one of its commits.
+- For anything else on a pull request, the clone must go back far enough to be sure of the merge base. If it
+  does not, the step fails and asks for `fetch-depth: 0`.
 - For `push` and `merge_group`, the base commit must be in the clone.
 
-If the base is not certain, the step fails and asks for `fetch-depth: 0`. It does not use another commit
-instead. Fetching needs the credentials that `actions/checkout` keeps by default, so a private repository
-with `persist-credentials: false` needs `fetch-depth: 0`.
+After the step, the clone shows the same history and the same branches as before.
 
-The step also fails, and asks for `base-ref`, when `HEAD` and the base branch have more than one merge
-base (criss-cross merges) or none, and when `HEAD` is already part of the base branch, for example after
-the pull request is merged.
+**Access to the base branch.** When the test merge commit is not checked out, the action asks the base
+repository for the current base branch. It does not trust `origin/<branch>` in the clone, which can be old in
+a reused workspace. This uses the credentials that `actions/checkout` keeps by default. If the base
+repository cannot be read, the action prints a warning and uses the base branch from the checkout, but only
+if the same fetch also brought `HEAD`. In a private repository with `persist-credentials: false`:
+
+- The test merge commit needs `fetch-depth: 0`.
+- A branch of the same repository, or `ref: refs/pull/<number>/head`, needs `fetch-depth: 0`.
+- A checkout of a fork needs `base-ref`.
+
+**When the step fails.** The action does not guess. Besides the cases above, the step fails and asks for
+`base-ref` when `HEAD` and the base branch have more than one merge base (criss-cross merges) or none. It
+prints a warning when `HEAD` does not contain the pull request's head commit.
 
 ### Formats
 
@@ -258,8 +270,17 @@ Other combinations (for example Windows ARM) have no prebuilt binary, and the ac
 - `breaking-check` compares Git revisions. It does not compare two directories or files on disk.
 - `comment: true` only works on `pull_request` events. On a fork's pull request the token is read-only, so
   the comment is skipped with a warning and the gate still applies.
-- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the base
-  branch by default, so use `pull_request`.
+- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the default
+  branch, so use `pull_request`.
+- **Do not check out a pull request in a `pull_request_target` workflow unless you must.** That workflow has
+  the base repository's secrets and often a token that can write, while the files come from anyone who can
+  open a pull request. No step may run or trust those files: no builds, no scripts, no local actions. Set
+  `persist-credentials: false` and the smallest `permissions`. If you only want the comment on pull requests
+  from forks, run the check on `pull_request` and post its report from a separate `workflow_run` workflow.
+- `breaking-check` only uses the repository that contains the checkout. It fails if `working-directory` is
+  inside a directory that itself has the layout of a Git repository, such as a bare one.
+- In a container job, Git can refuse a repository that another user owns. Add it to `safe.directory` in an
+  earlier step.
 - On a push that creates a branch (the base is all zeros), the check is skipped with a notice.
 
 ## Pinning other actions

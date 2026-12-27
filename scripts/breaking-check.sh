@@ -54,6 +54,74 @@ detect_format() {
   esac
 }
 
+# --- Git --------------------------------------------------------------------------
+
+# Only `gh` needs the token, so Git and vimanam run without it.
+TOKEN="${GH_TOKEN:-}"
+unset GH_TOKEN
+
+# Only use the repository that contains the checkout. Git also accepts a plain
+# directory with the layout of a repository, and a checkout can contain one. Turn
+# that off for every Git process, vimanam's included, after any setting that the
+# workflow made in the same way.
+git_settings="${GIT_CONFIG_COUNT:-0}"
+[[ "${git_settings}" =~ ^[0-9]{1,6}$ ]] || fail "GIT_CONFIG_COUNT is not a number"
+git_settings="$((10#${git_settings}))"
+export "GIT_CONFIG_KEY_${git_settings}=safe.bareRepository"
+export "GIT_CONFIG_VALUE_${git_settings}=explicit"
+export GIT_CONFIG_COUNT="$((git_settings + 1))"
+
+require_repository() {
+  local dir problem
+  # Git before 2.38 does not know the setting, so look for such a directory as well.
+  dir="$(pwd -P)"
+  while [ ! -e "${dir}/.git" ]; do
+    if { [ -e "${dir}/HEAD" ] || [ -L "${dir}/HEAD" ]; } &&
+      { [ -e "${dir}/commondir" ] || { [ -e "${dir}/objects" ] && [ -e "${dir}/refs" ]; }; }; then
+      fail "working-directory is inside a directory with the layout of a Git repository (${dir}). Use a directory of a normal checkout."
+    fi
+    [ "${dir}" != "/" ] || break
+    dir="$(dirname "${dir}")"
+  done
+  if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]; then
+    problem="$(LC_ALL=C git rev-parse --is-inside-work-tree 2>&1 || true)"
+    case "${problem}" in
+      *"dubious ownership"*)
+        fail "Git does not use this repository because another user owns it, which is common in container jobs. Run this in an earlier step: git config --global --add safe.directory \"\$(pwd)\" (in the repository's root)"
+        ;;
+    esac
+    fail "not inside a Git repository (working directory: $(pwd))"
+  fi
+}
+
+# Finding the base of a pull request can fetch. That changes which commits a shallow
+# clone shows, for every branch in it. Later steps must find the clone as it was.
+state_dir=""
+state_paths=()
+save_state() {
+  local name path
+  state_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vimanam-git-state.XXXXXX")"
+  for name in shallow FETCH_HEAD; do
+    path="$(git rev-parse --git-path "${name}")"
+    if [ -e "${path}" ]; then cp -p "${path}" "${state_dir}/${name}"; fi
+    state_paths+=("${path}")
+  done
+  trap restore_state EXIT
+}
+restore_state() {
+  local path saved
+  for path in "${state_paths[@]}"; do
+    saved="${state_dir}/$(basename "${path}")"
+    if [ ! -e "${saved}" ]; then
+      rm -f "${path}"
+    elif ! cmp -s "${saved}" "${path}"; then
+      { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } ||
+        echo "::warning::Could not restore ${path}; the clone may show less history than before."
+    fi
+  done
+  rm -rf "${state_dir}"
+}
+
 # Windows runners get docs mode only (see README). Refuse before any output.
 if [ "${RUNNER_OS:-}" = "Windows" ]; then
   fail "breaking-check is not supported on Windows runners yet. Use mode: docs there, or a Linux or macOS runner."
@@ -168,6 +236,10 @@ fi
 
 base_reason="the base-ref input"
 if [ -z "${BASE_REF}" ]; then
+  if [ -n "${PR_HEAD_SHA:-}" ]; then
+    require_repository
+    save_state
+  fi
   # Two lines: the commit and the reason. The script reports its own errors.
   chosen="$(bash "$(dirname "${BASH_SOURCE[0]}")/base-ref.sh")" || exit 1
   BASE_REF="${chosen%%$'\n'*}"
@@ -177,7 +249,7 @@ if [[ "${BASE_REF}" =~ ^0+$ ]]; then
   echo "::notice::The base revision is all zeros (a new branch has no earlier commit); skipping the breaking-change check."
   exit 0
 fi
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "not inside a Git repository (working directory: $(pwd))"
+require_repository
 if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
   fail "base revision ${BASE_REF} is not in the local history. Check out with 'fetch-depth: 0' (or fetch the base commit) before this step."
 fi
@@ -289,13 +361,13 @@ post_comment() {
   } > "${body}" || return 1
 
   # Explicit checks: errexit does not apply inside a function called from `if !`.
-  ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+  ids="$(GH_TOKEN="${TOKEN}" gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
     --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id")" || return 1
   existing="$(printf '%s\n' "${ids}" | head -n 1)"
   if [ -n "${existing}" ]; then
-    gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F "body=@${body}" >/dev/null || return 1
+    GH_TOKEN="${TOKEN}" gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F "body=@${body}" >/dev/null || return 1
   else
-    gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F "body=@${body}" >/dev/null || return 1
+    GH_TOKEN="${TOKEN}" gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F "body=@${body}" >/dev/null || return 1
   fi
 }
 

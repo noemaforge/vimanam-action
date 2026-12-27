@@ -5,7 +5,8 @@
 # Everything else goes to stderr. Exits 1 when no base is certain to be right:
 # a wrong base blames a pull request for other people's changes, or hides its own.
 #
-#   pull request events   HEAD is the test merge commit: its first parent.
+#   pull request events   HEAD is the test merge commit, or the commit that merged
+#                         the pull request: its first parent.
 #                         Anything else: the merge base of HEAD and the base branch.
 #   merge_group           the event's base_sha.
 #   push (others too)     the event's `before`, if it has one.
@@ -13,15 +14,22 @@
 # `pull_request.base.sha` is never the answer: GitHub does not update it each
 # time the base branch moves, so it can be older than what is checked out.
 #
+# breaking-check.sh runs this. It has checked the repository, and afterwards it
+# restores what a fetch changes in it.
+#
 # Inputs (environment; event values are untrusted): PR_BASE_REF, PR_BASE_SHA,
-# PR_HEAD_SHA, PR_NUMBER, MERGE_GROUP_BASE_SHA, EVENT_BEFORE, GITHUB_EVENT_NAME,
-# GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_SERVER_URL.
+# PR_HEAD_SHA, PR_NUMBER, PR_COMMITS, PR_MERGED, PR_MERGE_COMMIT_SHA,
+# MERGE_GROUP_BASE_SHA, EVENT_BEFORE, GITHUB_EVENT_NAME, GITHUB_SHA,
+# GITHUB_REPOSITORY, GITHUB_SERVER_URL.
 set -euo pipefail
 
 PR_BASE_REF="${PR_BASE_REF:-}"
 PR_BASE_SHA="${PR_BASE_SHA:-}"
 PR_HEAD_SHA="${PR_HEAD_SHA:-}"
 PR_NUMBER="${PR_NUMBER:-}"
+PR_COMMITS="${PR_COMMITS:-}"
+PR_MERGED="${PR_MERGED:-}"
+PR_MERGE_COMMIT_SHA="${PR_MERGE_COMMIT_SHA:-}"
 MERGE_GROUP_BASE_SHA="${MERGE_GROUP_BASE_SHA:-}"
 EVENT_BEFORE="${EVENT_BEFORE:-}"
 EVENT="${GITHUB_EVENT_NAME:-}"
@@ -51,9 +59,24 @@ lower() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
-# Only the named objects: no tags, and no remote-tracking branch is changed.
+# Fetch commits by SHA, so no remote-tracking branch changes. No tags, even if the
+# remote is configured for them. No clean-up in the background, because
+# breaking-check.sh restores files afterwards.
 fetch() {
-  GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --no-recurse-submodules --refmap= "$@" >&2
+  GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false \
+    fetch --quiet --no-tags --no-recurse-submodules "$@" >&2
+}
+
+# Host, owner and name of a remote URL, to compare two of them:
+# https://github.com/o/r.git, git@github.com:o/r and ssh://git@github.com/o/r are equal.
+repository_key() {
+  local url="${1%/}"
+  url="${url%.git}"
+  url="${url#*://}"
+  case "${url%%/*}" in
+    *@*) url="${url#*@}" ;;
+  esac
+  lower "${url/://}"
 }
 
 # --- Events that name the base commit -------------------------------------------
@@ -78,43 +101,53 @@ check_sha "pull_request.base.sha" "${PR_BASE_SHA}"
 # A valid ref name has no control characters and no '[', so it is safe to print.
 git check-ref-format "refs/heads/${PR_BASE_REF}" || fail "pull_request.base.ref is not a branch name"
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "not inside a Git repository (working directory: $(pwd))"
 head="$(commit_of HEAD)"
 [ -n "${head}" ] || fail "HEAD does not name a commit"
 
 # Where to fetch from. `origin` can be a fork, whose branches say nothing about
 # the base branch. The runner's GITHUB_REPOSITORY is the base repository.
 remote="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}"
-origin_is_base=false
-origin_url="$(git remote get-url origin 2>/dev/null || true)"
-origin_url="${origin_url%/}"
-case "$(lower "${origin_url%.git}")" in
-  *"/$(lower "${GITHUB_REPOSITORY:-}")" | *":$(lower "${GITHUB_REPOSITORY:-}")")
-    remote=origin
-    origin_is_base=true
-    ;;
-esac
+base_key="$(repository_key "${remote}")"
+if [ "$(repository_key "$(git remote get-url origin 2>/dev/null || true)")" = "${base_key}" ]; then
+  remote=origin
+fi
 
-# The test merge commit has two parents: the base branch and the pull request's
-# head. Read them from the commit itself, because a shallow clone hides them.
-# Being a merge is not enough: the head of a pull request can be one as well.
+# Read the parents from the commit itself, because a shallow clone hides them.
 parents="$(git cat-file commit "${head}" | awk '/^$/ { body = 1 } !body && $1 == "parent" { printf "%s ", $2 }')"
 read -r first second more <<< "${parents}" || true
-if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
-  { [ "${head}" = "${GITHUB_SHA:-}" ] || [ "${head}" = "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ]; }; then
+
+# Choose the first parent of HEAD. $1 says what HEAD is.
+choose_first_parent() {
   if [ -z "$(commit_of 'HEAD^1')" ]; then
     # actions/checkout fetches one commit by default. Take one level more: the
-    # commit alone is not enough, vimanam needs it to be connected to HEAD.
-    echo "The checkout has no history. Fetching the parents of the test merge commit." >&2
+    # parent alone is not enough, vimanam needs it to be connected to HEAD.
+    echo "The checkout has no history. Fetching the parents of HEAD." >&2
     fetch --depth=2 "${remote}" "${head}" || true
   fi
   [ "$(commit_of 'HEAD^1')" = "${first}" ] ||
-    fail "the history is too shallow: the first parent of the pull request's test merge commit (${first}) is missing and could not be fetched. ${ADVICE}"
-  choose "${first}" "HEAD is the test merge commit of pull request #${PR_NUMBER}; this is its first parent, the base branch it is merged into"
+    fail "the history is too shallow: the first parent of HEAD (${first}) is missing and could not be fetched. ${ADVICE}"
+  choose "${first}" "HEAD is $1 pull request #${PR_NUMBER}; this is its first parent, the base branch without the pull request"
+}
+
+# The test merge commit has two parents: the base branch and the pull request's
+# head. Being a merge is not enough: the head of a pull request can be one as well.
+# After a merge, GITHUB_SHA can be the real merge commit, which has the same parents.
+if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
+  { [ "${head}" = "${GITHUB_SHA:-}" ] || [ "${head}" = "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ]; }; then
+  if [ "${PR_MERGED}" = "true" ]; then choose_first_parent "the commit that merged"; fi
+  choose_first_parent "the test merge commit of"
+fi
+
+# A pull request of one commit that was squashed or rebased is one commit on the
+# base branch. With more commits the event does not say whether they were squashed
+# (one commit) or rebased (several), so the first parent is not a sure answer.
+if [ "${PR_MERGED}" = "true" ] && [ "${PR_COMMITS}" = 1 ] && [ "${head}" = "${PR_MERGE_COMMIT_SHA}" ] &&
+  [ -n "${first}" ] && [ -z "${second}" ]; then
+  choose_first_parent "the commit that merged"
 fi
 
 if [ "${EVENT}" = "pull_request_target" ] && [ "${head}" = "${GITHUB_SHA:-}" ]; then
-  fail "pull_request_target checks out the base repository's own branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
+  fail "pull_request_target checks out the default branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
 fi
 
 shallow_file="$(git rev-parse --git-path shallow)"
@@ -124,20 +157,22 @@ shallow_file="$(git rev-parse --git-path shallow)"
 #   several    more than one merge base (criss-cross merges)
 #   none       no common history
 #   unknown    a shallow clone hides commits that could change the answer
+# Checks each status itself: errexit is off when a caller is part of a condition.
 look() {
-  local tip="$1" exclude=() base between
-  bases="$(git merge-base --all "${head}" "${tip}" || true)"
+  local tip="$1" exclude=() base between status=0
+  bases="$(git merge-base --all "${head}" "${tip}")" || status=$?
+  [ "${status}" -le 1 ] || fail "git merge-base failed"
   while IFS= read -r base; do
     if [ -n "${base}" ]; then exclude+=("^${base}"); fi
   done <<< "${bases}"
   # The answer is certain if nothing is cut off between the merge base and either
   # side. A better merge base could be behind such a cut.
   if [ -s "${shallow_file}" ]; then
-    between="$(git rev-list "${head}" "${tip}" ${exclude[@]+"${exclude[@]}"})"
+    between="$(git rev-list "${head}" "${tip}" ${exclude[@]+"${exclude[@]}"})" || fail "git rev-list failed"
     if printf '%s\n' "${between}" |
       awk 'NR == FNR { cut[$1]; next } $1 in cut { hit = 1 } END { exit !hit }' "${shallow_file}" -; then
       found=unknown
-      return
+      return 0
     fi
   fi
   case "${#exclude[@]}" in
@@ -147,24 +182,81 @@ look() {
   esac
 }
 
-found=unknown
-bases=""
-tip=""
-if [ "${origin_is_base}" = "true" ]; then
-  tip="$(commit_of "refs/remotes/origin/${PR_BASE_REF}")"
-fi
-if [ -n "${tip}" ]; then
-  look "${tip}"
-fi
-if [ "${found}" = "unknown" ]; then
-  # Fetch the base branch when that is known to be a small step: in a full clone,
-  # or if a shallow one goes back to a commit of the base branch. Otherwise Git
-  # would send the whole history, and the result would still be uncertain.
+# The base branch as the checkout saw it, if that is as good as asking now. A
+# remote-tracking branch is not: in a reused workspace it can be older than the
+# commits in HEAD. FETCH_HEAD lists what one fetch got at one moment. If that is
+# the base branch and also HEAD, then the branch is not older than HEAD.
+base_at_checkout() {
+  local file line text tip=""
+  file="$(git rev-parse --git-path FETCH_HEAD)"
+  [ -s "${file}" ] || return 0
+  while IFS= read -r line; do
+    text="${line##*$'\t'}"
+    case "${text}" in
+      "branch '${PR_BASE_REF}' of "*)
+        if [ "$(repository_key "${text#"branch '${PR_BASE_REF}' of "}")" = "${base_key}" ]; then
+          tip="${line%%$'\t'*}"
+        fi
+        ;;
+    esac
+  done < "${file}"
+  [ -n "${tip}" ] || return 0
+  # Prints HEAD unless something in the list contains it.
+  line="$({ echo "${head}" && awk '{ print "^" $1 }' "${file}"; } | git rev-list --max-count=1 --stdin 2>/dev/null)" || return 0
+  if [ -z "${line}" ]; then commit_of "${tip}"; fi
+}
+
+# Look at the base branch as it is now. Fails if the base repository cannot be read.
+look_at_remote() {
+  local refs tip
+  refs="$(GIT_TERMINAL_PROMPT=0 git ls-remote "${remote}" "refs/heads/${PR_BASE_REF}")" || return 1
+  # The argument is a pattern, which can match the end of a longer name.
+  tip="$(printf '%s\n' "${refs}" | REF="refs/heads/${PR_BASE_REF}" awk '$2 == ENVIRON["REF"] { print $1 }')"
+  [ -n "${tip}" ] || return 1
+  # It can be here without its history: an earlier step fetched it with less.
+  if git rev-list --quiet "${tip}" "^${head}" 2>/dev/null; then
+    look "${tip}"
+    [ "${found}" = "unknown" ] || { base_tip="${tip}"; return 0; }
+  fi
+  # Fetch when that is known to be a small step: in a full clone, or if a shallow
+  # one goes back to a commit of the base branch. Otherwise Git would send the
+  # whole history, and the result would still be uncertain.
   if [ ! -s "${shallow_file}" ] || git merge-base --is-ancestor "${PR_BASE_SHA}" "${head}" 2>/dev/null; then
     echo "Fetching the base branch ${PR_BASE_REF}." >&2
-    fetch "${remote}" "refs/heads/${PR_BASE_REF}" ||
-      fail "could not fetch the base branch ${PR_BASE_REF}, which is needed to find the merge base. ${ADVICE}"
-    look "$(commit_of FETCH_HEAD)"
+    fetch "${remote}" "${tip}" || return 1
+    look "${tip}"
+    base_tip="${tip}"
+  fi
+}
+
+found=unknown
+bases=""
+base_tip=""
+at_checkout="$(base_at_checkout)"
+if ! look_at_remote; then
+  [ -n "${at_checkout}" ] ||
+    fail "could not read the base branch ${PR_BASE_REF} from ${GITHUB_REPOSITORY:-the base repository}, which is needed to find the merge base. It may be deleted or renamed, or this step has no credentials for it (persist-credentials: false, or a checkout of a fork). Set base-ref to a commit in the clone."
+  echo "::warning::Could not read the base branch ${PR_BASE_REF}. Using it as this checkout fetched it, at ${at_checkout}." >&2
+  base_tip="${at_checkout}"
+  look "${base_tip}"
+fi
+
+reason="the merge base of HEAD and the base branch ${PR_BASE_REF}"
+
+# The pull request can be merged while this runs. HEAD is then part of the base
+# branch, which has a commit that brought it in: the oldest one on its first-parent
+# line that contains HEAD. Its first parent is the base branch before that. This
+# holds only if that line is the base branch's own, so it must contain base.sha.
+if [ "${found}" = "one" ] && [ "${bases}" = "${head}" ]; then
+  merged_by="$(
+    { git rev-list --ancestry-path "${head}..${base_tip}" && echo - && git rev-list --first-parent "${head}..${base_tip}"; } |
+      awk '$1 == "-" { line = 1; next } !line { contains[$1]; next } $1 in contains { oldest = $1 } END { print oldest }'
+  )"
+  before=""
+  if [ -n "${merged_by}" ]; then before="$(commit_of "${merged_by}^1")"; fi
+  if [ -n "${before}" ] && git merge-base --is-ancestor "${PR_BASE_SHA}" "${before}" 2>/dev/null; then
+    look "${before}"
+    reason="the merge base of HEAD and the base branch ${PR_BASE_REF} before ${merged_by} merged HEAD"
   fi
 fi
 
@@ -174,6 +266,14 @@ case "${found}" in
   several) fail "HEAD and the base branch ${PR_BASE_REF} have more than one merge base, and each can give a different answer. Check out the pull request's test merge commit (the default of actions/checkout on pull_request), or set base-ref." ;;
 esac
 if [ "${bases}" = "${head}" ]; then
-  fail "HEAD is already part of the base branch ${PR_BASE_REF}, so it would be compared with itself. Check out the pull request, or set base-ref (for example if the pull request is already merged)."
+  fail "HEAD is already part of the base branch ${PR_BASE_REF}, and the commit before the pull request is not certain. Check out the pull request, or set base-ref (for example if the pull request is already merged)."
 fi
-choose "${bases}" "HEAD is not the test merge commit of pull request #${PR_NUMBER}; this is the merge base of HEAD and the base branch ${PR_BASE_REF}"
+
+if ! git merge-base --is-ancestor "${PR_HEAD_SHA}" "${head}" 2>/dev/null; then
+  if [ -s "${shallow_file}" ]; then
+    echo "::warning::HEAD may not contain the head of pull request #${PR_NUMBER} (${PR_HEAD_SHA}): it is not in this shallow clone's history. If it does not, this check says nothing about the pull request." >&2
+  else
+    echo "::warning::HEAD does not contain the head of pull request #${PR_NUMBER} (${PR_HEAD_SHA}), so this check says nothing about it. Check out the pull request." >&2
+  fi
+fi
+choose "${bases}" "HEAD is not the test merge commit of pull request #${PR_NUMBER}; this is ${reason}"

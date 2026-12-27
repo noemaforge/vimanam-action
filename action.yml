@@ -163,6 +163,9 @@ runs:
         PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_COMMITS: ${{ github.event.pull_request.commits }}
+        PR_MERGED: ${{ github.event.pull_request.merged }}
+        PR_MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         EVENT_BEFORE: ${{ github.event.before }}
         FORMAT: ${{ inputs.format }}
