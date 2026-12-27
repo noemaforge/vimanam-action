@@ -16,8 +16,19 @@ readonly WORKFLOW="${REPO}/.github/workflows/release.yml"
 # First release whose archives carry build-provenance attestations.
 readonly ATTESTED_FROM="2.5.0"
 
+has_control_chars() {
+  local LC_ALL=C
+  case "$1" in
+    *[[:cntrl:]]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 fail() {
-  local text="$*"
+  local LC_ALL=C text="$*"
+  if [[ "${text}" == *[[:cntrl:]]* ]]; then
+    text="$(printf '%s' "${text}" | LC_ALL=C tr '[:cntrl:]' '?')"
+  fi
   while [[ "${text}" == *"##["* ]]; do
     text="${text%%"##["*}## [${text#*"##["}"
   done
@@ -57,9 +68,19 @@ esac
 archive="vimanam-${triple}.${ext}"
 # RUNNER_TEMP is a Windows path under Git Bash, where mktemp cannot use it.
 if [ -n "${RUNNER_TEMP:-}" ] && [ "${RUNNER_OS:-}" != "Windows" ]; then
+  if has_control_chars "${RUNNER_TEMP}"; then
+    fail "temporary directory path contains a control character"
+  fi
   tmp="$(mktemp -d "${RUNNER_TEMP}/vimanam-install.XXXXXX")"
 else
+  if [ -n "${TMPDIR:-}" ] && has_control_chars "${TMPDIR}"; then
+    fail "temporary directory path contains a control character"
+  fi
   tmp="$(mktemp -d)"
+fi
+if has_control_chars "${tmp}"; then
+  rm -rf "${tmp}"
+  fail "temporary directory path contains a control character"
 fi
 echo "Downloading ${archive} @ ${VERSION}"
 gh release download "${VERSION}" --repo "${REPO}" \

@@ -18,9 +18,13 @@ set -euo pipefail
 readonly COMMENT_LIMIT=60000
 readonly SUMMARY_LIMIT=900000
 
-# Neutralize `##[name]` runner commands, which GitHub Actions obeys mid-line.
+# Neutralize control characters and `##[name]` runner commands, which GitHub
+# Actions obeys mid-line.
 safe_log() {
-  local text="$1"
+  local LC_ALL=C text="$1"
+  if [[ "${text}" == *[[:cntrl:]]* ]]; then
+    text="$(printf '%s' "${text}" | LC_ALL=C tr '[:cntrl:]' '?')"
+  fi
   while [[ "${text}" == *"##["* ]]; do
     text="${text%%"##["*}## [${text#*"##["}"
   done
@@ -88,8 +92,10 @@ export "GIT_CONFIG_KEY_${git_settings}=safe.bareRepository"
 export "GIT_CONFIG_VALUE_${git_settings}=explicit"
 export GIT_CONFIG_COUNT="$((git_settings + 1))"
 
+repo_checked=false
 require_repository() {
-  local cwd dir git_dir prefix problem
+  [ "${repo_checked}" != "true" ] || return 0
+  local common_dir cwd dir git_dir prefix problem
   cwd="$(pwd && echo x)" || fail "could not read the working directory"
   cwd="${cwd%$'\n'x}"
   dir="$(pwd -P && echo x)" || fail "could not read the working directory"
@@ -121,9 +127,12 @@ require_repository() {
   fi
   git_dir="$(git rev-parse --git-dir && echo x)" || fail "could not read the repository path"
   git_dir="${git_dir%$'\n'x}"
-  if has_control_chars "${git_dir}"; then
+  common_dir="$(git rev-parse --git-common-dir && echo x)" || fail "could not read the repository path"
+  common_dir="${common_dir%$'\n'x}"
+  if has_control_chars "${git_dir}" || has_control_chars "${common_dir}"; then
     fail "repository path contains a control character"
   fi
+  repo_checked=true
 }
 
 # Finding the base of a pull request can fetch. That changes which commits a shallow
@@ -139,20 +148,24 @@ save_state() {
   fi
   state_dir="$(mktemp -d "${tmp_root}/vimanam-git-state.XXXXXX")"
   for name in shallow FETCH_HEAD; do
-    path="$(git rev-parse --git-path "${name}")"
+    path="$(git rev-parse --git-path "${name}" && echo x)" || fail "could not read the repository path"
+    path="${path%$'\n'x}"
+    if has_control_chars "${path}"; then
+      fail "repository path contains a control character"
+    fi
     if [ -e "${path}" ]; then cp -p "${path}" "${state_dir}/${name}"; fi
     state_paths+=("${path}")
   done
 }
 restore_state() {
   local path saved
-  for path in "${state_paths[@]}"; do
+  for path in ${state_paths[@]+"${state_paths[@]}"}; do
     saved="${state_dir}/$(basename "${path}")"
     if [ ! -e "${saved}" ]; then
       rm -f "${path}"
     elif ! cmp -s "${saved}" "${path}"; then
       { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } ||
-        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show less history than before."
+        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show different history than before."
     fi
   done
   rm -rf "${state_dir}"

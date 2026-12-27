@@ -249,6 +249,18 @@ holds() {
   fi
 }
 
+not_in_log() {
+  ! grep -qF -- "$1" "${log}"
+}
+
+no_temp_reports() {
+  local files
+  shopt -s nullglob
+  files=("${dest}"/vimanam-breaking-check.*)
+  shopt -u nullglob
+  [ "${#files[@]}" = 0 ]
+}
+
 # The base repository cannot be read between these two.
 offline() { mv "${base_repo}" "${base_repo}.away"; }
 online() { mv "${base_repo}.away" "${base_repo}"; }
@@ -384,7 +396,7 @@ pr 9 "${topic}"
 pr_base="${release_before}"
 pr_base_ref=release
 expect "pull request head at depth 1 when base.sha is also shallow" 1 "too shallow" "${DEPTH_ADVICE}"
-holds "shallow failure does not fetch the whole base branch" bash -c '! grep -qF "Fetching the base branch" "$1"' _ "${log}"
+holds "shallow failure does not fetch the whole base branch" not_in_log "Fetching the base branch"
 
 clone 1 "${topic}"
 event pull_request "${topic_merge}"
@@ -425,6 +437,17 @@ offline
 expect "the base branch from the same fetch as HEAD, without access" 0 \
   "::warning::Could not read the base branch main. Using it as this checkout fetched it, at ${new_base}." \
   "Base revision: ${new_base} (HEAD is not the test merge commit"
+settings=("GITHUB_SERVER_URL=file://${server}/")
+expect "GITHUB_SERVER_URL with a trailing slash matches FETCH_HEAD" 0 \
+  "Base revision: ${new_base} (HEAD is not the test merge commit"
+printf "%s\t\tbranch 'main' of ssh://git@ssh.github.com:443/acme/pets.git\n%s\t\t'refs/pull/2/head' of https://u:p@s@github.com/acme/pets.git\n" \
+  "${new_base}" "${updated}" > .git/FETCH_HEAD
+settings=("GITHUB_SERVER_URL=https://github.com/" "GIT_TERMINAL_PROMPT=0")
+git remote set-url origin "https://u:p@s@127.0.0.1:1/acme/pets.git"
+expect "ssh.github.com:443 in FETCH_HEAD matches https://github.com/" 0 \
+  "Base revision: ${new_base} (HEAD is not the test merge commit"
+git remote set-url origin "file://${base_repo}"
+settings=(TESTED=1)
 pr_base="${new_base}"
 printf "%s\t\tbranch 'main' of file://%s\n%s\t\t'refs/pull/2/head' of file://%s\n" \
   "${old_base}" "${server}/acme/pets" "${updated}" "${server}/acme/pets" > .git/FETCH_HEAD
@@ -596,11 +619,15 @@ expect "only the repository that contains the checkout is used" 1 "layout of a G
 cd ../partial/sub
 expect "the same from a directory further down" 1 "layout of a Git repository"
 cd "${work}"
+ln -s layout linked_layout
+cd linked_layout
+expect "the same through a symbolic link" 1 "layout of a Git repository"
+cd "${work}"
 mkdir -p sym_layout
 ln -s missing sym_layout/HEAD
 ln -s missing sym_layout/commondir
 cd sym_layout
-expect "dangling symlinks in a repository layout" 1 "layout of a Git repository"
+expect "the same with symbolic links" 1 "layout of a Git repository"
 cd "${work}"
 mkdir -p plain
 cd plain
@@ -612,24 +639,24 @@ cd "${dest}/outside"
 expect "outside a Git repository" 1 "not inside a Git repository"
 cd "${dest}/outside-##[warning]spoofed"
 expect "runner commands in paths are neutralized" 1 "not inside a Git repository"
-holds "no runner command in output" bash -c '! grep -qF "##[warning]" "$1"' _ "${log}"
+holds "no runner command in output" not_in_log "##[warning]"
 
 mkdir -p "${work}/trailing"$'\n' "${work}/line"$'\n::warning::injected'
 cd "${work}/trailing"$'\n'
 expect "working-directory with a trailing newline" 1 "working-directory path contains a control character"
 cd "${work}/line"$'\n::warning::injected'
 expect "working-directory with an embedded newline" 1 "working-directory path contains a control character"
-holds "the working-directory path is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+holds "the working-directory path is not printed" not_in_log "injected"
 cd "${work}"
 
 spec_path=$'api/openapi.json\n::warning::injected'
 expect "spec path with a control character" 1 "spec path contains a control character"
-holds "the spec path is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+holds "the spec path is not printed" not_in_log "injected"
 spec_path="${SPEC_PATH}"
 
 input=$'HEAD\n::warning::injected'
 expect "base-ref with a control character" 1 "base-ref contains a control character"
-holds "base-ref is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+holds "base-ref is not printed" not_in_log "injected"
 input="${old_base}"
 pr_number="../bad"
 expect "pull_request.number validated with base-ref" 1 "pull_request.number is not a number"
@@ -639,7 +666,7 @@ input=""
 rm -rf "${dest}"/vimanam-breaking-check.*
 spec_path=missing.json
 expect "failed run cleans up temporary report directory" 1 "vimanam diff failed"
-holds "no temporary report directory left behind on failure" bash -c 'shopt -s nullglob; files=("$1"/vimanam-breaking-check.*); [ "${#files[@]}" = 0 ]' _ "${dest}"
+holds "no temporary report directory left behind on failure" no_temp_reports
 spec_path="${SPEC_PATH}"
 
 # Every Git process gets the setting, next to those of the workflow, but no token.

@@ -75,8 +75,8 @@ when `comment: true`.
 
 | Event | Checked out | Base |
 | --- | --- | --- |
-| `pull_request` | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into |
-| `pull_request` | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
+| `pull_request` (and review events) | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into (if the target branch was just changed, this is still the previous target until GitHub updates the test merge) |
+| `pull_request` (and review events) | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
 | `pull_request_target` | the base branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
 | `pull_request_target` | the pull request | as for `pull_request`. Read [the warning](#limitations) first |
 | `merge_group` | any | the event's `base_sha` |
@@ -115,7 +115,7 @@ After the step, the clone shows the same history and the same branches as before
 repository for the current base branch. It does not trust `origin/<branch>` in the clone, which can be old in
 a reused workspace. This uses the credentials that `actions/checkout` keeps by default. If the base
 repository cannot be read, the action prints a warning and uses the base branch from the checkout, but only
-if the same fetch also brought `HEAD` (do not combine separate fetches with `git fetch --append`). In a private repository with `persist-credentials: false`:
+if the same fetch also brought `HEAD` (do not combine separate fetches with `git fetch --append`, and avoid custom SSH host aliases other than `ssh.github.com` that do not match `GITHUB_SERVER_URL`). In a private repository with `persist-credentials: false`:
 
 - The test merge commit needs `fetch-depth: 0`.
 - A branch of the same repository, or `ref: refs/pull/<number>/head`, needs `fetch-depth: 0`.

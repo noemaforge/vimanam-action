@@ -22,6 +22,7 @@ jobs:
 
       - name: Check for breaking API changes
         id: vimanam
+        # Until the next release updates this pin, also pass `base-ref: HEAD^1` (see README).
         uses: noemaforge/vimanam-action@db642c608debb2121f7d44fa6e7fcf46546fd9fc # v2
         with:
           mode: breaking-check

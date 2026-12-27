@@ -125,7 +125,14 @@ runs:
       run: |
         case "${MODE}" in
           docs | breaking-check) ;;
-          *) echo "::error::mode must be docs or breaking-check (got '${MODE}')"; exit 1 ;;
+          *)
+            safe="$(printf '%s' "${MODE}" | LC_ALL=C tr '[:cntrl:]' '?')"
+            while [[ "${safe}" == *"##["* ]]; do
+              safe="${safe%%"##["*}## [${safe#*"##["}"
+            done
+            echo "::error::mode must be docs or breaking-check (got '${safe}')"
+            exit 1
+            ;;
         esac
 
     - name: Install vimanam

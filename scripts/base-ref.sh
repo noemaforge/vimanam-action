@@ -38,7 +38,10 @@ EVENT="${GITHUB_EVENT_NAME:-}"
 readonly ADVICE="Check out with 'fetch-depth: 0' (actions/checkout) before this step, or set base-ref."
 
 fail() {
-  local text="$*"
+  local LC_ALL=C text="$*"
+  if [[ "${text}" == *[[:cntrl:]]* ]]; then
+    text="$(printf '%s' "${text}" | LC_ALL=C tr '[:cntrl:]' '?')"
+  fi
   while [[ "${text}" == *"##["* ]]; do
     text="${text%%"##["*}## [${text#*"##["}"
   done
@@ -73,35 +76,41 @@ fetch() {
 }
 
 # Host, owner and name of a remote URL, to compare two of them:
-# https://github.com/o/r.git, git@github.com:o/r and ssh://git@github.com:22/o/r are equal.
+# https://github.com/o/r.git, git@github.com:o/r, ssh://git@github.com:22/o/r
+# and ssh://git@ssh.github.com:443/o/r are equal.
 repository_key() {
   local url="${1%/}" host rest
   url="${url%.git}"
+  url="${url%/}"
   case "${url}" in
     *://*)
       url="${url#*://}"
-      case "${url%%/*}" in
-        *@*) url="${url#*@}" ;;
-      esac
       case "${url}" in
         */*)
           host="${url%%/*}"
           rest="${url#*/}"
+          host="${host##*@}"
           url="${host%%:*}/${rest}"
           ;;
         *)
-          url="${url%%:*}"
+          host="${url##*@}"
+          url="${host%%:*}"
           ;;
       esac
       ;;
     *)
-      case "${url%%/*}" in
-        *@*) url="${url#*@}" ;;
-      esac
-      url="${url/://}"
+      host="${url%%:*}"
+      if [ "${host}" != "${url}" ]; then
+        host="${host##*@}"
+        url="${host}/${url#*:}"
+      fi
       ;;
   esac
-  lower "${url}"
+  url="$(lower "${url}")"
+  case "${url}" in
+    ssh.github.com/*) url="${url#ssh.}" ;;
+  esac
+  printf '%s' "${url}"
 }
 
 # --- Events that name the base commit -------------------------------------------
@@ -115,7 +124,7 @@ if [ -z "${PR_HEAD_SHA}" ]; then
     check_sha "the event's 'before'" "${EVENT_BEFORE}"
     choose "${EVENT_BEFORE}" "the commit before the push"
   fi
-  fail "no base revision: base-ref is required outside pull_request, merge_group and push events"
+  fail "no base revision: base-ref is required outside pull request, merge_group and push events"
 fi
 
 # --- Pull requests ----------------------------------------------------------------
@@ -131,14 +140,15 @@ head="$(commit_of HEAD)"
 
 # Where to fetch from. `origin` can be a fork, whose branches say nothing about
 # the base branch. The runner's GITHUB_REPOSITORY is the base repository.
-remote="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}"
+server_url="${GITHUB_SERVER_URL:-https://github.com}"
+remote="${server_url%/}/${GITHUB_REPOSITORY:-}"
 base_key="$(repository_key "${remote}")"
 if [ "$(repository_key "$(git remote get-url origin 2>/dev/null || true)")" = "${base_key}" ]; then
   remote=origin
 fi
 
 # Read the parents from the commit itself, because a shallow clone hides them.
-parents="$(git cat-file commit "${head}" | awk '/^$/ { body = 1 } !body && /^parent / { printf "%s ", $2 }')"
+parents="$(git cat-file commit "${head}" | awk 'NR == 1 && /^tree / { next } !done && /^parent / { printf "%s ", $2; next } { done = 1 }')"
 read -r first second more <<< "${parents}" || true
 
 # Choose the first parent of HEAD. $1 says what HEAD is.
