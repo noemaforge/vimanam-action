@@ -90,7 +90,7 @@ of one commit that was squashed or rebased. In other cases the step fails and as
 The log names the base and the reason, for example
 `Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.
 
-The action does not use `github.event.pull_request.base.sha`. That commit can be older than the base
+The base is not simply `github.event.pull_request.base.sha`. That commit can be older than the base
 branch in the checkout, and changes that others already merged would then look like part of the pull request.
 
 The commit that the examples on this page pin does not have these rules yet: it always compares a pull
@@ -115,7 +115,8 @@ if the same fetch also brought `HEAD`. In a private repository with `persist-cre
 
 - The test merge commit needs `fetch-depth: 0`.
 - A branch of the same repository, or `ref: refs/pull/<number>/head`, needs `fetch-depth: 0`.
-- A checkout of a fork needs `base-ref`.
+- A checkout of a fork needs `base-ref`. So does the head commit of a fork's pull request when it is checked
+  out by its SHA; `ref: refs/pull/<number>/head` avoids that.
 
 **When the step fails.** The action does not guess. Besides the cases above, the step fails and asks for
 `base-ref` when `HEAD` and the base branch have more than one merge base (criss-cross merges) or none. It

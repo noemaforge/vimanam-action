@@ -11,8 +11,9 @@
 #   merge_group           the event's base_sha.
 #   push (others too)     the event's `before`, if it has one.
 #
-# `pull_request.base.sha` is never the answer: GitHub does not update it each
-# time the base branch moves, so it can be older than what is checked out.
+# `pull_request.base.sha` is not a safe answer: GitHub does not update it each time
+# the base branch moves, so it can be older than what is checked out. It only serves
+# as a commit that is known to be on the base branch.
 #
 # breaking-check.sh runs this. It has checked the repository, and afterwards it
 # restores what a fetch changes in it.
