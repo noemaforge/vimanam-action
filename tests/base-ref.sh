@@ -473,6 +473,13 @@ pr 7 "${late}"
 pr_base_ref=release
 expect "merge commit checked out after the pull request merged" 3 \
   "Base revision: ${release_before} (HEAD is not the test merge commit" "merged HEAD)"
+clone 1 "${late_merge}"
+event pull_request "${topic_merge}"
+pr 7 "${late}"
+pr_base="${late_merge}"
+pr_base_ref=release
+expect "merge commit checked out at depth 1 after the base branch moved on" 1 \
+  "too shallow" "${DEPTH_ADVICE}"
 clone 0 refs/heads/release
 event pull_request "${topic_merge}"
 pr 7 "${late}"
@@ -526,14 +533,14 @@ expect "a base branch that is not a branch name" 1 "pull_request.base.ref is not
 clone 0 refs/heads/main
 event pull_request_target "${new_base}"
 pr 1 "${topic}"
-expect "pull_request_target with the default checkout" 1 "pull_request_target checks out the default branch"
+expect "pull_request_target with the default checkout" 1 "pull_request_target checks out the base branch"
 
 clone 0 "${late_merge}"
 event pull_request_target "${late_merge}"
 pr 7 "${late}"
 pr_base_ref=release
 expect "pull_request_target default checkout when base tip merged the same head" 1 \
-  "pull_request_target checks out the default branch"
+  "pull_request_target checks out the base branch"
 
 clone 0 "${topic}"
 event pull_request_target "${new_base}"

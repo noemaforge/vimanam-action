@@ -77,7 +77,7 @@ when `comment: true`.
 | --- | --- | --- |
 | `pull_request` | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into |
 | `pull_request` | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
-| `pull_request_target` | the default branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
+| `pull_request_target` | the base branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
 | `pull_request_target` | the pull request | as for `pull_request`. Read [the warning](#limitations) first |
 | `merge_group` | any | the event's `base_sha` |
 | `push` | any | the event's `before`. The check is skipped when the push creates a branch |
@@ -103,8 +103,10 @@ request with `base.sha`. With that commit, set `base-ref: HEAD^1` and keep the d
 
 - For a test merge commit, the action fetches the missing parent commits itself. This also works with the
   default depth of 1. If the pull request renames the spec in several steps, use `fetch-depth: 0`.
-- For anything else on a pull request, the clone must go back far enough to be sure of the merge base. If it
-  does not, the step fails and asks for `fetch-depth: 0`.
+- For anything else on a pull request, the clone must go back far enough to be sure of the merge base, and in
+  a shallow clone must share a commit with `base.sha` (a shallow checkout of the pull request alone will not
+  have `base.sha` once the base branch has moved past the fork point, so the step fails and asks for
+  `fetch-depth: 0`).
 - For `push` and `merge_group`, the base commit must be in the clone.
 
 After the step, the clone shows the same history and the same branches as before.
@@ -273,7 +275,7 @@ Other combinations (for example Windows ARM) have no prebuilt binary, and the ac
 - `breaking-check` compares Git revisions. It does not compare two directories or files on disk.
 - `comment: true` only works on `pull_request` events. On a fork's pull request the token is read-only, so
   the comment is skipped with a warning and the gate still applies.
-- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the default
+- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the base
   branch, so use `pull_request`.
 - **Do not check out a pull request in a `pull_request_target` workflow unless you must.** That workflow has
   the base repository's secrets and often a token that can write, while the files come from anyone who can

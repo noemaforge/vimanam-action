@@ -156,7 +156,7 @@ choose_first_parent() {
 
 if [ "${EVENT}" = "pull_request_target" ] && [ "${head}" = "${GITHUB_SHA:-}" ] &&
   [ "${head}" != "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ]; then
-  fail "pull_request_target checks out the default branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
+  fail "pull_request_target checks out the base branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
 fi
 
 # The test merge commit has two parents: the base branch and the pull request's
@@ -167,7 +167,9 @@ if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
   { [ "${head}" = "${GITHUB_SHA:-}" ] ||
     [ "${head}" = "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ] ||
     { [ "${PR_MERGED}" = "true" ] && [ "${head}" = "${PR_MERGE_COMMIT_SHA}" ]; }; }; then
-  if [ "${PR_MERGED}" = "true" ]; then choose_first_parent "the commit that merged"; fi
+  if [ "${PR_MERGED}" = "true" ] && [ "${head}" = "${PR_MERGE_COMMIT_SHA}" ]; then
+    choose_first_parent "the commit that merged"
+  fi
   choose_first_parent "the test merge commit of"
 fi
 
@@ -285,9 +287,10 @@ reason="the merge base of HEAD and the base branch ${PR_BASE_REF}"
 # no other branch forked from after base.sha merged HEAD and then became the base
 # branch. At least, that first parent must still contain base.sha.
 if [ "${found}" = "one" ] && [ "${bases}" = "${head}" ]; then
+  after_head="$(git rev-list --first-parent "${head}..${base_tip}" | awk '{ last = $1 } END { print last }')"
   if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
     { [ "${head}" = "${base_tip}" ] ||
-      [ -n "$(git rev-list --first-parent "${head}^1..${base_tip}" 2>/dev/null | awk -v h="${head}" '$1 == h')" ]; }; then
+      { [ -n "${after_head}" ] && [ "$(commit_of "${after_head}^1")" = "${head}" ]; }; }; then
     merged_by="${head}"
   else
     merged_by="$(

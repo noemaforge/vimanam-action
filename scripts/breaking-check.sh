@@ -312,11 +312,11 @@ echo "Base revision: $(git rev-parse --verify "${BASE_REF}^{commit}") (${base_re
 # --- Build the arguments -----------------------------------------------------
 
 # One directory per invocation, so several specs in one job never overwrite each other.
-report_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vimanam-breaking-check.XXXXXX")"
-if has_control_chars "${report_dir}"; then
-  rm -rf "${report_dir}"
+tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+if has_control_chars "${tmp_root}"; then
   fail "temporary directory path contains a control character"
 fi
+report_dir="$(mktemp -d "${tmp_root}/vimanam-breaking-check.XXXXXX")"
 json_out="${report_dir}/report.json"
 md_out="${report_dir}/report.md"
 

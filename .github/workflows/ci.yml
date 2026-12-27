@@ -223,8 +223,8 @@ jobs:
           TEST_DIR: ${{ runner.temp }}/base-ref-tests
         run: bash tests/base-ref.sh "${TEST_DIR}"
 
-      # The same on the event that started this run, without base-ref. On a pull
-      # request: the default checkout (the test merge, one commit), then its head.
+      # On a pull request, run without base-ref: first the default checkout
+      # (the test merge, one commit), then the pull request's head.
       - name: Check out as a workflow does by default
         if: runner.os != 'Windows' && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
