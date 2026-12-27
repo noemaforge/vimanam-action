@@ -4,7 +4,9 @@
 # them, and fail the step on breaking changes (exit 3) unless told not to.
 #
 # Paths (SPEC, PROTO_PATH) are repository-relative to the repository that
-# contains the working directory. BASE_REF must be present in local history.
+# contains the working directory. BASE_REF must be present in local history. When
+# it is empty, base-ref.sh chooses the base from the event (its inputs are listed
+# there).
 # Outputs are empty when the check is skipped (a base revision of all zeros).
 #
 # Inputs (environment): SPEC, BASE_REF, FORMAT, PROTO_PATH, CONTRACT, BREAKING,
@@ -164,8 +166,12 @@ fi
 
 # --- Resolve the base revision ------------------------------------------------
 
+base_reason="the base-ref input"
 if [ -z "${BASE_REF}" ]; then
-  fail "no base revision: base-ref is required outside pull_request and push events"
+  # Two lines: the commit and the reason. The script reports its own errors.
+  chosen="$(bash "$(dirname "${BASH_SOURCE[0]}")/base-ref.sh")" || exit 1
+  BASE_REF="${chosen%%$'\n'*}"
+  base_reason="${chosen#*$'\n'}"
 fi
 if [[ "${BASE_REF}" =~ ^0+$ ]]; then
   echo "::notice::The base revision is all zeros (a new branch has no earlier commit); skipping the breaking-change check."
@@ -175,6 +181,7 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "not inside a Git re
 if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
   fail "base revision ${BASE_REF} is not in the local history. Check out with 'fetch-depth: 0' (or fetch the base commit) before this step."
 fi
+echo "Base revision: $(git rev-parse --verify "${BASE_REF}^{commit}") (${base_reason})"
 
 # --- Build the arguments -----------------------------------------------------
 

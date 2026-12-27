@@ -23,7 +23,7 @@ Keep the `# v2` comment so the version stays readable. Dependabot and Renovate b
 
 The check compares the spec at the pull request's base with `HEAD`, using
 `vimanam diff --from-ref <base> --to-ref HEAD`. It needs the base commit in the local history, so
-check out with `fetch-depth: 0`.
+check out with `fetch-depth: 0`. See [how the base is chosen](#how-the-base-is-chosen).
 
 ```yaml
 name: API compatibility gate
@@ -68,6 +68,46 @@ jobs:
 The step fails (exit `3`) when a breaking change is found, after the reports are written. The
 Markdown report goes to the job summary, and to one pull request comment that is updated on each push
 when `comment: true`.
+
+### How the base is chosen
+
+`base-ref` always wins. Without it, the base depends on the event and on what is checked out:
+
+| Event | Checked out | Base |
+| --- | --- | --- |
+| `pull_request` | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into |
+| `pull_request` | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
+| `pull_request_target` | the base repository's branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
+| `pull_request_target` | the pull request | as for `pull_request` |
+| `merge_group` | any | the event's `base_sha` |
+| `push` | any | the event's `before`. The check is skipped when the push creates a branch |
+| others | any | none: set `base-ref` |
+
+The log names the base and the reason, for example
+`Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.
+
+The action does not use `github.event.pull_request.base.sha`. That commit can be older than the base
+branch in the checkout, and changes that others already merged would then look like part of the pull request.
+
+The commit that the examples on this page pin does not have these rules yet: it always compares a pull
+request with `base.sha`. With that commit, set `base-ref: HEAD^1` and keep the default checkout with
+`fetch-depth: 0`.
+
+**Checkout depth.** Use `fetch-depth: 0`. With less history:
+
+- For a test merge commit, the action fetches the missing parent commits itself. This also works with the
+  default depth of 1. If the pull request renames the spec in several steps, use `fetch-depth: 0`.
+- For anything else on a pull request, the clone must go back far enough to be sure of the merge base. The
+  action fetches the base branch if the clone reaches one of its commits.
+- For `push` and `merge_group`, the base commit must be in the clone.
+
+If the base is not certain, the step fails and asks for `fetch-depth: 0`. It does not use another commit
+instead. Fetching needs the credentials that `actions/checkout` keeps by default, so a private repository
+with `persist-credentials: false` needs `fetch-depth: 0`.
+
+The step also fails, and asks for `base-ref`, when `HEAD` and the base branch have more than one merge
+base (criss-cross merges) or none, and when `HEAD` is already part of the base branch, for example after
+the pull request is merged.
 
 ### Formats
 
@@ -153,7 +193,7 @@ After install, the action checks that the binary reports the version it was aske
 | `spec` | both | — | `docs`: path to the spec. `breaking-check`: repository-relative path at `HEAD` (renames are followed back to the base) |
 | `working-directory` | both | `.` | Where vimanam runs. In `breaking-check` it selects the Git repository; `spec` and `proto-path` are relative to that repository's root |
 | `format` | breaking-check | `auto` | `auto`, `openapi`, `protobuf` or `graphql`. An explicit format must match the file extension |
-| `base-ref` | breaking-check | pull request base SHA, or the push event's `before` | Base revision (commit, branch or tag). Needs history: `fetch-depth: 0` |
+| `base-ref` | breaking-check | [depends on the event](#how-the-base-is-chosen) | Base revision (commit, branch or tag). Always wins when set. Needs history: `fetch-depth: 0` |
 | `contract` | breaking-check | `2` | JSON contract version (`1` is OpenAPI-only) |
 | `breaking` | breaking-check | `all` | Protobuf gate scope: `all`, `wire` or `source` |
 | `omit-surfaces` | breaking-check | `true` | Leave the full contract surfaces out of the JSON report (contract 2) |
@@ -218,6 +258,8 @@ Other combinations (for example Windows ARM) have no prebuilt binary, and the ac
 - `breaking-check` compares Git revisions. It does not compare two directories or files on disk.
 - `comment: true` only works on `pull_request` events. On a fork's pull request the token is read-only, so
   the comment is skipped with a warning and the gate still applies.
+- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the base
+  branch by default, so use `pull_request`.
 - On a push that creates a branch (the base is all zeros), the check is skipped with a notice.
 
 ## Pinning other actions
