@@ -59,7 +59,7 @@ has_control_chars() {
 # protobuf | graphql | other (.json, .yaml, .yml and anything else)
 extension_kind() {
   local lower
-  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  lower="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   case "${lower}" in
     *.proto | *.pb | *.bin | *.binpb | *.fds | *.protoset | *.desc | *.descriptor) echo protobuf ;;
     *.graphql | *.graphqls) echo graphql ;;
@@ -162,10 +162,13 @@ restore_state() {
   for path in ${state_paths[@]+"${state_paths[@]}"}; do
     saved="${state_dir}/$(basename "${path}")"
     if [ ! -e "${saved}" ]; then
-      rm -f "${path}"
-    elif ! cmp -s "${saved}" "${path}"; then
-      { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } ||
+      rm -f "${path}" ||
         echo "::warning::Could not restore $(safe_log "${path}"); the clone may show different history than before."
+    elif ! cmp -s "${saved}" "${path}"; then
+      { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } || {
+        rm -f "${path}.vimanam" 2>/dev/null || true
+        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show different history than before."
+      }
     fi
   done
   rm -rf "${state_dir}"

@@ -64,7 +64,7 @@ commit_of() {
 }
 
 lower() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+  printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'
 }
 
 # Fetch commits by SHA, so no remote-tracking branch changes. No tags, even if the
@@ -102,7 +102,8 @@ repository_key() {
       host="${url%%:*}"
       if [ "${host}" != "${url}" ]; then
         host="${host##*@}"
-        url="${host}/${url#*:}"
+        rest="${url#*:}"
+        url="${host}/${rest#/}"
       fi
       ;;
   esac
@@ -200,23 +201,36 @@ shallow_file="$(git rev-parse --git-path shallow)"
 #   unknown    a shallow clone hides commits that could change the answer
 # Checks each status itself: errexit is off when a caller is part of a condition.
 look() {
-  local tip="$1" exclude=() base between status=0
+  local tip="$1" count=0 base between status=0
   bases="$(git merge-base --all "${head}" "${tip}")" || status=$?
   [ "${status}" -le 1 ] || fail "git merge-base failed"
   while IFS= read -r base; do
-    if [ -n "${base}" ]; then exclude+=("^${base}"); fi
+    if [ -n "${base}" ]; then count=$((count + 1)); fi
   done <<< "${bases}"
-  # The answer is certain if nothing is cut off between the merge base and either
-  # side. A better merge base could be behind such a cut.
+  # The answer is certain if nothing is cut off between each merge base and
+  # either side. A cut under one apparent merge base can also make an older
+  # ancestor look like a second merge base.
   if [ -s "${shallow_file}" ]; then
-    between="$(git rev-list "${head}" "${tip}" ${exclude[@]+"${exclude[@]}"})" || fail "git rev-list failed"
-    if printf '%s\n' "${between}" |
-      awk 'NR == FNR { cut[$1]; next } $1 in cut { hit = 1 } END { exit !hit }' "${shallow_file}" -; then
-      found=unknown
-      return 0
+    if [ "${count}" = 0 ]; then
+      between="$(git rev-list "${head}" "${tip}")" || fail "git rev-list failed"
+      if printf '%s\n' "${between}" |
+        awk 'NR == FNR { cut[$1]; next } $1 in cut { hit = 1 } END { exit !hit }' "${shallow_file}" -; then
+        found=unknown
+        return 0
+      fi
+    else
+      while IFS= read -r base; do
+        [ -n "${base}" ] || continue
+        between="$(git rev-list "${head}" "${tip}" "^${base}")" || fail "git rev-list failed"
+        if printf '%s\n' "${between}" |
+          awk 'NR == FNR { cut[$1]; next } $1 in cut { hit = 1 } END { exit !hit }' "${shallow_file}" -; then
+          found=unknown
+          return 0
+        fi
+      done <<< "${bases}"
     fi
   fi
-  case "${#exclude[@]}" in
+  case "${count}" in
     0) found=none ;;
     1) found=one ;;
     *) found=several ;;

@@ -83,11 +83,16 @@ when `comment: true`.
 | `push` | any | the event's `before`. The check is skipped when the push creates a branch |
 | others | any | none: set `base-ref` |
 
-If the pull request is already merged and `HEAD` is the pull request's head or its merge commit on the base
-branch, the action uses the base branch as it was before that merge (assuming it was merged directly into the
-base branch, not into another branch that later became the base branch). It covers a merge commit, and in a
-`closed` event also a pull request of one commit that was squashed or rebased. In other cases (including when
-`HEAD` is a later commit on the base branch) the step fails and asks for `base-ref`.
+If the pull request is already merged:
+
+- When `HEAD` is the merge commit on the base branch (or in a `closed` event, the commit of a one-commit pull
+  request that was squashed or rebased), the base is `HEAD^1`, the base branch right before that merge.
+- When `HEAD` is the pull request's head and it was merged with a merge commit, the base is the merge base of
+  `HEAD` and the base branch as it was before that merge (assuming it was merged directly into the base branch,
+  not into another branch that later became the base branch). When it was squashed or rebased, `HEAD` is not on
+  the base branch, so the normal merge base with the base branch applies.
+- When `HEAD` is on the base branch after a multi-commit squash or rebase, or at a later commit on the base
+  branch, the step fails and asks for `base-ref`.
 
 The log names the base and the reason, for example
 `Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.

@@ -409,6 +409,16 @@ pr 3 "${hidden}"
 holds "the shallow clone does see an old common commit" git merge-base --is-ancestor "${old_base}" HEAD
 expect "a shallow clone that hides the right merge base" 1 "too shallow" "${DEPTH_ADVICE}"
 
+# A shallow cut under one apparent merge base can make an older common ancestor
+# look like a second merge base; report shallow history, not criss-cross merges.
+clone 2 "${hidden}"
+git fetch -q --no-tags --depth=2 origin "${topic}"
+git checkout -q --detach "${hidden}"
+event pull_request "${topic_merge}"
+pr 3 "${hidden}"
+pr_base_ref=other
+expect "a shallow cut that creates two apparent merge bases" 1 "too shallow" "${DEPTH_ADVICE}"
+
 clone 0 "${hidden}"
 expect "the same pull request with its full history" 0 "Base revision: ${new_base} (HEAD is not the test merge commit"
 
