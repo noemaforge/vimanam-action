@@ -134,6 +134,10 @@ merge "${late}" >/dev/null
 note release-2 >/dev/null
 git push -q "${base_repo}" release "${late}:refs/pull/7/head"
 
+# #9: #1 again, for "release". That branch is several commits ahead.
+release="$(git rev-parse release)"
+release_merge="$(pull 9 "${topic}" release)"
+
 # #8: the same change, squashed into the branch "squashed".
 git checkout -q -b squashed "${old_base}"
 spec head
@@ -310,14 +314,16 @@ expect "a check that fails after fetching" 1 "Fetching the parents" "vimanam dif
 clone_state > "${dest}/after"
 holds "the clone is as deep as before when the check fails" cmp "${dest}/before" "${dest}/after"
 
-clone 1 refs/pull/1/merge
-event pull_request "${topic_merge}"
-pr 1 "${topic}"
-expect "one job, first check" 0 "Base revision: ${new_base}"
-expect "one job, second check" 0 "Base revision: ${new_base}"
+# The first check leaves the base commit in the clone, but not its history.
+clone 1 refs/pull/9/merge
+event pull_request "${release_merge}"
+pr 9 "${topic}"
+pr_base_ref=release
+expect "one job, first check" 0 "Base revision: ${release} (HEAD is the test merge commit"
+expect "one job, second check" 0 "Base revision: ${release} (HEAD is the test merge commit"
 git fetch -q --no-tags --depth=2 origin "${topic}"
 git checkout -q --detach "${topic}"
-expect "one job, then the pull request head" 0 "Base revision: ${old_base}"
+expect "one job, then the pull request head" 0 "Fetching the base branch release" "Base revision: ${old_base}"
 
 # --- Pull requests, something else checked out --------------------------------------
 
