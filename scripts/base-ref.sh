@@ -38,7 +38,11 @@ EVENT="${GITHUB_EVENT_NAME:-}"
 readonly ADVICE="Check out with 'fetch-depth: 0' (actions/checkout) before this step, or set base-ref."
 
 fail() {
-  echo "::error::$*" >&2
+  local text="$*"
+  while [[ "${text}" == *"##["* ]]; do
+    text="${text%%"##["*}## [${text#*"##["}"
+  done
+  echo "::error::${text}" >&2
   exit 1
 }
 
@@ -69,15 +73,35 @@ fetch() {
 }
 
 # Host, owner and name of a remote URL, to compare two of them:
-# https://github.com/o/r.git, git@github.com:o/r and ssh://git@github.com/o/r are equal.
+# https://github.com/o/r.git, git@github.com:o/r and ssh://git@github.com:22/o/r are equal.
 repository_key() {
-  local url="${1%/}"
+  local url="${1%/}" host rest
   url="${url%.git}"
-  url="${url#*://}"
-  case "${url%%/*}" in
-    *@*) url="${url#*@}" ;;
+  case "${url}" in
+    *://*)
+      url="${url#*://}"
+      case "${url%%/*}" in
+        *@*) url="${url#*@}" ;;
+      esac
+      case "${url}" in
+        */*)
+          host="${url%%/*}"
+          rest="${url#*/}"
+          url="${host%%:*}/${rest}"
+          ;;
+        *)
+          url="${url%%:*}"
+          ;;
+      esac
+      ;;
+    *)
+      case "${url%%/*}" in
+        *@*) url="${url#*@}" ;;
+      esac
+      url="${url/://}"
+      ;;
   esac
-  lower "${url/://}"
+  lower "${url}"
 }
 
 # --- Events that name the base commit -------------------------------------------
@@ -130,11 +154,19 @@ choose_first_parent() {
   choose "${first}" "HEAD is $1 pull request #${PR_NUMBER}; this is its first parent, the base branch without the pull request"
 }
 
+if [ "${EVENT}" = "pull_request_target" ] && [ "${head}" = "${GITHUB_SHA:-}" ] &&
+  [ "${head}" != "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ]; then
+  fail "pull_request_target checks out the default branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
+fi
+
 # The test merge commit has two parents: the base branch and the pull request's
 # head. Being a merge is not enough: the head of a pull request can be one as well.
-# After a merge, GITHUB_SHA can be the real merge commit, which has the same parents.
+# After a merge, merge_commit_sha (or GITHUB_SHA) is the real merge commit, which
+# has the same parents.
 if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
-  { [ "${head}" = "${GITHUB_SHA:-}" ] || [ "${head}" = "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ]; }; then
+  { [ "${head}" = "${GITHUB_SHA:-}" ] ||
+    [ "${head}" = "$(commit_of "refs/remotes/pull/${PR_NUMBER}/merge")" ] ||
+    { [ "${PR_MERGED}" = "true" ] && [ "${head}" = "${PR_MERGE_COMMIT_SHA}" ]; }; }; then
   if [ "${PR_MERGED}" = "true" ]; then choose_first_parent "the commit that merged"; fi
   choose_first_parent "the test merge commit of"
 fi
@@ -145,10 +177,6 @@ fi
 if [ "${PR_MERGED}" = "true" ] && [ "${PR_COMMITS}" = 1 ] && [ "${head}" = "${PR_MERGE_COMMIT_SHA}" ] &&
   [ -n "${first}" ] && [ -z "${second}" ]; then
   choose_first_parent "the commit that merged"
-fi
-
-if [ "${EVENT}" = "pull_request_target" ] && [ "${head}" = "${GITHUB_SHA:-}" ]; then
-  fail "pull_request_target checks out the default branch, not the pull request, so there is nothing to compare. Run breaking-check on pull_request, or set base-ref."
 fi
 
 shallow_file="$(git rev-parse --git-path shallow)"
@@ -257,13 +285,21 @@ reason="the merge base of HEAD and the base branch ${PR_BASE_REF}"
 # no other branch forked from after base.sha merged HEAD and then became the base
 # branch. At least, that first parent must still contain base.sha.
 if [ "${found}" = "one" ] && [ "${bases}" = "${head}" ]; then
-  merged_by="$(
-    { git rev-list --ancestry-path "${head}..${base_tip}" && echo - && git rev-list --first-parent "${head}..${base_tip}"; } |
-      awk '$1 == "-" { line = 1; next } !line { contains[$1]; next } $1 in contains { oldest = $1 } END { print oldest }'
-  )"
+  if [ "${second}" = "${PR_HEAD_SHA}" ] && [ -z "${more}" ] &&
+    { [ "${head}" = "${base_tip}" ] ||
+      [ -n "$(git rev-list --first-parent "${head}^1..${base_tip}" 2>/dev/null | awk -v h="${head}" '$1 == h')" ]; }; then
+    merged_by="${head}"
+  else
+    merged_by="$(
+      { git rev-list --ancestry-path "${head}..${base_tip}" && echo - && git rev-list --first-parent "${head}..${base_tip}"; } |
+        awk '$1 == "-" { line = 1; next } !line { contains[$1]; next } $1 in contains { oldest = $1 } END { print oldest }'
+    )"
+  fi
   before=""
   if [ -n "${merged_by}" ]; then before="$(commit_of "${merged_by}^1")"; fi
-  if [ -n "${before}" ] && git merge-base --is-ancestor "${PR_BASE_SHA}" "${before}" 2>/dev/null; then
+  if [ -n "${merged_by}" ] && [ -z "${before}" ] && [ -s "${shallow_file}" ]; then
+    found=unknown
+  elif [ -n "${before}" ] && git merge-base --is-ancestor "${PR_BASE_SHA}" "${before}" 2>/dev/null; then
     look "${before}"
     reason="the merge base of HEAD and the base branch ${PR_BASE_REF} before ${merged_by} merged HEAD"
   fi

@@ -130,7 +130,7 @@ spec head
 late="$(save "breaking change")"
 git checkout -q -b release "${old_base}"
 release_before="$(note release-1)"
-merge "${late}" >/dev/null
+late_merge="$(merge "${late}")"
 note release-2 >/dev/null
 git push -q "${base_repo}" release "${late}:refs/pull/7/head"
 
@@ -461,6 +461,24 @@ expect "the same, with the newest base.sha" 3 "Base revision: ${old_base} (HEAD 
 pr_base="${new_base}"
 expect "merged into a branch that does not contain base.sha" 1 "already part of the base branch release"
 
+clone 1 "${late_merge}"
+event pull_request "${topic_merge}"
+pr 7 "${late}"
+pr_base_ref=release pr_merged=true pr_merge_sha="${late_merge}" pr_commits=2
+expect "closed after a merge commit when GITHUB_SHA differs" 3 \
+  "Base revision: ${release_before} (HEAD is the commit that merged pull request #7"
+clone 0 "${late_merge}"
+event pull_request "${topic_merge}"
+pr 7 "${late}"
+pr_base_ref=release
+expect "merge commit checked out after the pull request merged" 3 \
+  "Base revision: ${release_before} (HEAD is not the test merge commit" "merged HEAD)"
+clone 0 refs/heads/release
+event pull_request "${topic_merge}"
+pr 7 "${late}"
+pr_base_ref=release pr_merged=true pr_merge_sha="${late_merge}" pr_commits=2
+expect "a later commit on the base branch after a merge fails" 1 "already part of the base branch release"
+
 clone 1 refs/heads/squashed
 event pull_request "${squashed}"
 pr 8 "${late}"
@@ -510,7 +528,16 @@ event pull_request_target "${new_base}"
 pr 1 "${topic}"
 expect "pull_request_target with the default checkout" 1 "pull_request_target checks out the default branch"
 
+clone 0 "${late_merge}"
+event pull_request_target "${late_merge}"
+pr 7 "${late}"
+pr_base_ref=release
+expect "pull_request_target default checkout when base tip merged the same head" 1 \
+  "pull_request_target checks out the default branch"
+
 clone 0 "${topic}"
+event pull_request_target "${new_base}"
+pr 1 "${topic}"
 expect "pull_request_target with the pull request head" 0 "Base revision: ${old_base} (HEAD is not the test merge commit"
 
 clone 1 refs/pull/1/merge
@@ -562,14 +589,23 @@ expect "only the repository that contains the checkout is used" 1 "layout of a G
 cd ../partial/sub
 expect "the same from a directory further down" 1 "layout of a Git repository"
 cd "${work}"
+mkdir -p sym_layout
+ln -s missing sym_layout/HEAD
+ln -s missing sym_layout/commondir
+cd sym_layout
+expect "dangling symlinks in a repository layout" 1 "layout of a Git repository"
+cd "${work}"
 mkdir -p plain
 cd plain
 expect "a plain subdirectory works" 0 "Base revision: ${old_base}"
 cd "${work}"
 
-mkdir -p "${dest}/outside"
+mkdir -p "${dest}/outside" "${dest}/outside-##[warning]spoofed"
 cd "${dest}/outside"
 expect "outside a Git repository" 1 "not inside a Git repository"
+cd "${dest}/outside-##[warning]spoofed"
+expect "runner commands in paths are neutralized" 1 "not inside a Git repository"
+holds "no runner command in output" bash -c '! grep -qF "##[warning]" "$1"' _ "${log}"
 
 mkdir -p "${work}/trailing"$'\n' "${work}/line"$'\n::warning::injected'
 cd "${work}/trailing"$'\n'
@@ -587,7 +623,17 @@ spec_path="${SPEC_PATH}"
 input=$'HEAD\n::warning::injected'
 expect "base-ref with a control character" 1 "base-ref contains a control character"
 holds "base-ref is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+input="${old_base}"
+pr_number="../bad"
+expect "pull_request.number validated with base-ref" 1 "pull_request.number is not a number"
+pr 1 "${topic}"
 input=""
+
+rm -rf "${dest}"/vimanam-breaking-check.*
+spec_path=missing.json
+expect "failed run cleans up temporary report directory" 1 "vimanam diff failed"
+holds "no temporary report directory left behind on failure" bash -c 'shopt -s nullglob; files=("$1"/vimanam-breaking-check.*); [ "${#files[@]}" = 0 ]' _ "${dest}"
+spec_path="${SPEC_PATH}"
 
 # Every Git process gets the setting, next to those of the workflow, but no token.
 mkdir -p "${dest}/bin"

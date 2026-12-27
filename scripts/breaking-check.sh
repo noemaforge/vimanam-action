@@ -18,8 +18,17 @@ set -euo pipefail
 readonly COMMENT_LIMIT=60000
 readonly SUMMARY_LIMIT=900000
 
+# Neutralize `##[name]` runner commands, which GitHub Actions obeys mid-line.
+safe_log() {
+  local text="$1"
+  while [[ "${text}" == *"##["* ]]; do
+    text="${text%%"##["*}## [${text#*"##["}"
+  done
+  printf '%s' "${text}"
+}
+
 fail() {
-  echo "::error::$*"
+  echo "::error::$(safe_log "$*")"
   exit 1
 }
 
@@ -80,7 +89,7 @@ export "GIT_CONFIG_VALUE_${git_settings}=explicit"
 export GIT_CONFIG_COUNT="$((git_settings + 1))"
 
 require_repository() {
-  local cwd dir git_dir problem
+  local cwd dir git_dir prefix problem
   cwd="$(pwd && echo x)" || fail "could not read the working directory"
   cwd="${cwd%$'\n'x}"
   dir="$(pwd -P && echo x)" || fail "could not read the working directory"
@@ -89,11 +98,12 @@ require_repository() {
     fail "working-directory path contains a control character"
   fi
   # Git before 2.38 does not know the setting, so look for such a directory as well.
-  while [ ! -e "${dir}/.git" ]; do
-    if { [ -e "${dir}/HEAD" ] || [ -L "${dir}/HEAD" ]; } &&
-      { [ -e "${dir}/commondir" ] || [ -L "${dir}/commondir" ] ||
-        { { [ -e "${dir}/objects" ] || [ -L "${dir}/objects" ]; } &&
-          { [ -e "${dir}/refs" ] || [ -L "${dir}/refs" ]; }; }; }; then
+  while [ ! -e "${dir%/}/.git" ]; do
+    prefix="${dir%/}"
+    if { [ -e "${prefix}/HEAD" ] || [ -L "${prefix}/HEAD" ]; } &&
+      { [ -e "${prefix}/commondir" ] || [ -L "${prefix}/commondir" ] ||
+        { { [ -e "${prefix}/objects" ] || [ -L "${prefix}/objects" ]; } &&
+          { [ -e "${prefix}/refs" ] || [ -L "${prefix}/refs" ]; }; }; }; then
       fail "working-directory is inside a directory with the layout of a Git repository (${dir}). Use a directory of a normal checkout."
     fi
     [ "${dir}" != "/" ] || break
@@ -120,6 +130,8 @@ require_repository() {
 # clone shows, for every branch in it. Later steps must find the clone as it was.
 state_dir=""
 state_paths=()
+report_dir=""
+outputs_written=false
 save_state() {
   local name path tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
   if has_control_chars "${tmp_root}"; then
@@ -131,7 +143,6 @@ save_state() {
     if [ -e "${path}" ]; then cp -p "${path}" "${state_dir}/${name}"; fi
     state_paths+=("${path}")
   done
-  trap restore_state EXIT
 }
 restore_state() {
   local path saved
@@ -141,11 +152,20 @@ restore_state() {
       rm -f "${path}"
     elif ! cmp -s "${saved}" "${path}"; then
       { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } ||
-        echo "::warning::Could not restore ${path}; the clone may show less history than before."
+        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show less history than before."
     fi
   done
   rm -rf "${state_dir}"
 }
+cleanup() {
+  if [ -n "${state_dir}" ]; then
+    restore_state
+  fi
+  if [ "${outputs_written}" != "true" ] && [ -n "${report_dir}" ]; then
+    rm -rf "${report_dir}"
+  fi
+}
+trap cleanup EXIT
 
 # Windows runners get docs mode only (see README). Refuse before any output.
 if [ "${RUNNER_OS:-}" = "Windows" ]; then
@@ -175,6 +195,9 @@ if has_control_chars "${SPEC}"; then
 fi
 if [ -n "${BASE_REF}" ] && has_control_chars "${BASE_REF}"; then
   fail "base-ref contains a control character"
+fi
+if [ -n "${PR_NUMBER}" ] && [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+  fail "pull_request.number is not a number"
 fi
 check_bool omit-surfaces "${OMIT_SURFACES}"
 check_bool exact-paths "${EXACT_PATHS}"
@@ -363,6 +386,7 @@ read -r breaking non_breaking review <<< "${counts}"
   echo "json-report=${json_out}"
   echo "markdown-report=${md_out}"
 } >> "${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}"
+outputs_written=true
 
 echo "vimanam diff: ${breaking} breaking, ${non_breaking} non-breaking, ${review} review"
 

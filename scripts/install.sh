@@ -17,7 +17,11 @@ readonly WORKFLOW="${REPO}/.github/workflows/release.yml"
 readonly ATTESTED_FROM="2.5.0"
 
 fail() {
-  echo "::error::$*"
+  local text="$*"
+  while [[ "${text}" == *"##["* ]]; do
+    text="${text%%"##["*}## [${text#*"##["}"
+  done
+  echo "::error::${text}"
   exit 1
 }
 
@@ -90,8 +94,9 @@ fi
 # is missing.
 if [ "${ext}" = "zip" ]; then
   win_tar=""
-  if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
-    win_tar="$(cygpath -u "${SYSTEMROOT}")/System32/tar.exe"
+  sysroot="${SYSTEMROOT:-${SystemRoot:-}}"
+  if [ -n "${sysroot}" ] && command -v cygpath >/dev/null 2>&1; then
+    win_tar="$(cygpath -u "${sysroot}")/System32/tar.exe"
   fi
   if [ -n "${win_tar}" ] && [ -x "${win_tar}" ]; then
     "${win_tar}" -xf "${archive}"

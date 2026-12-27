@@ -83,10 +83,11 @@ when `comment: true`.
 | `push` | any | the event's `before`. The check is skipped when the push creates a branch |
 | others | any | none: set `base-ref` |
 
-If the pull request is already merged and `HEAD` is part of the base branch, the action uses the base branch
-as it was before that merge (assuming it was merged directly into the base branch, not into another branch
-that later became the base branch). It covers a merge commit, and in a `closed` event also a pull request
-of one commit that was squashed or rebased. In other cases the step fails and asks for `base-ref`.
+If the pull request is already merged and `HEAD` is the pull request's head or its merge commit on the base
+branch, the action uses the base branch as it was before that merge (assuming it was merged directly into the
+base branch, not into another branch that later became the base branch). It covers a merge commit, and in a
+`closed` event also a pull request of one commit that was squashed or rebased. In other cases (including when
+`HEAD` is a later commit on the base branch) the step fails and asks for `base-ref`.
 
 The log names the base and the reason, for example
 `Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.
@@ -227,7 +228,7 @@ After install, the action checks that the binary reports the version it was aske
 | `verify-attestation` | both | `true` | See [Verification](#verification-of-the-vimanam-binary) |
 | `token` | both | `${{ github.token }}` | Token for downloads, attestation checks and the pull request comment |
 
-In `breaking-check`, `extra-args` may not set flags the action manages (`--format`, `-o`, `--from-ref`,
+In `breaking-check`, `extra-args` may not set flags the action manages (`--format`, `-o`, `--output`, `--from-ref`,
 `--to-ref`, `--spec`, `--from-spec`, `--to-spec`, `--fail-on-breaking`, `--contract`, `--breaking`,
 `--omit-surfaces`, `--exact-paths`, `--report`, `--exclude-extension`, `--include-extensions`, `-I`,
 `--proto-path`, `--old-proto-path`, `--new-proto-path`). Use the dedicated input instead.
