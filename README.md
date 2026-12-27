@@ -84,7 +84,8 @@ when `comment: true`.
 | others | any | none: set `base-ref` |
 
 If the pull request is already merged and `HEAD` is part of the base branch, the action uses the base branch
-as it was before that merge. It does this for a merge commit, and in a `closed` event also for a pull request
+as it was before that merge (assuming it was merged directly into the base branch, not into another branch
+that later became the base branch). It covers a merge commit, and in a `closed` event also a pull request
 of one commit that was squashed or rebased. In other cases the step fails and asks for `base-ref`.
 
 The log names the base and the reason, for example
@@ -111,7 +112,7 @@ After the step, the clone shows the same history and the same branches as before
 repository for the current base branch. It does not trust `origin/<branch>` in the clone, which can be old in
 a reused workspace. This uses the credentials that `actions/checkout` keeps by default. If the base
 repository cannot be read, the action prints a warning and uses the base branch from the checkout, but only
-if the same fetch also brought `HEAD`. In a private repository with `persist-credentials: false`:
+if the same fetch also brought `HEAD` (do not combine separate fetches with `git fetch --append`). In a private repository with `persist-credentials: false`:
 
 - The test merge commit needs `fetch-depth: 0`.
 - A branch of the same repository, or `ref: refs/pull/<number>/head`, needs `fetch-depth: 0`.

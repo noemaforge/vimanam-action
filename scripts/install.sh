@@ -86,9 +86,20 @@ fi
 
 # Extract. dist nests the files under a vimanam-<triple>/ directory, so locate the binary.
 # Windows runner images do not always have unzip. Windows' own tar reads zip files,
-# but Git Bash finds GNU tar first, which does not.
+# but Git Bash finds GNU tar first, which does not. Fall back to unzip where tar.exe
+# is missing.
 if [ "${ext}" = "zip" ]; then
-  "$(cygpath -u "${SYSTEMROOT:?}")/System32/tar.exe" -xf "${archive}"
+  win_tar=""
+  if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    win_tar="$(cygpath -u "${SYSTEMROOT}")/System32/tar.exe"
+  fi
+  if [ -n "${win_tar}" ] && [ -x "${win_tar}" ]; then
+    "${win_tar}" -xf "${archive}"
+  elif command -v unzip >/dev/null 2>&1; then
+    unzip -q "${archive}"
+  else
+    fail "neither System32\\tar.exe nor unzip is available to extract ${archive}"
+  fi
 else
   tar -xf "${archive}"
 fi

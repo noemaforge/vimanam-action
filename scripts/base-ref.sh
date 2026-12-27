@@ -2,7 +2,7 @@
 # Choose the base revision for `breaking-check` when `base-ref` is not set.
 #
 # Prints the commit on the first line of stdout and the reason on the second.
-# Everything else goes to stderr. Exits 1 when no base is certain to be right:
+# Everything else goes to stderr. Exits 1 when it cannot find a clear base:
 # a wrong base blames a pull request for other people's changes, or hides its own.
 #
 #   pull request events   HEAD is the test merge commit, or the commit that merged
@@ -114,7 +114,7 @@ if [ "$(repository_key "$(git remote get-url origin 2>/dev/null || true)")" = "$
 fi
 
 # Read the parents from the commit itself, because a shallow clone hides them.
-parents="$(git cat-file commit "${head}" | awk '/^$/ { body = 1 } !body && $1 == "parent" { printf "%s ", $2 }')"
+parents="$(git cat-file commit "${head}" | awk '/^$/ { body = 1 } !body && /^parent / { printf "%s ", $2 }')"
 read -r first second more <<< "${parents}" || true
 
 # Choose the first parent of HEAD. $1 says what HEAD is.
@@ -185,8 +185,10 @@ look() {
 
 # The base branch as the checkout saw it, if that is as good as asking now. A
 # remote-tracking branch is not: in a reused workspace it can be older than the
-# commits in HEAD. FETCH_HEAD lists what one fetch got at one moment. If that is
-# the base branch and also HEAD, then the branch is not older than HEAD.
+# commits in HEAD. FETCH_HEAD lists what one fetch got at one moment (assuming
+# `git fetch --append` did not combine fetches from different times, which leaves
+# the same file format). If that is the base branch and also HEAD, then the branch
+# is not older than HEAD.
 base_at_checkout() {
   local file line text tip=""
   file="$(git rev-parse --git-path FETCH_HEAD)"
@@ -202,6 +204,11 @@ base_at_checkout() {
     esac
   done < "${file}"
   [ -n "${tip}" ] || return 0
+  # base.sha was already on the base branch when the event fired, so a commit
+  # behind it came from an earlier fetch (for example before `git fetch --append`).
+  if [ "${tip}" != "${PR_BASE_SHA}" ] && git merge-base --is-ancestor "${tip}" "${PR_BASE_SHA}" 2>/dev/null; then
+    return 0
+  fi
   # Prints HEAD unless something in the list contains it.
   line="$({ echo "${head}" && awk '{ print "^" $1 }' "${file}"; } | git rev-list --max-count=1 --stdin 2>/dev/null)" || return 0
   if [ -z "${line}" ]; then commit_of "${tip}"; fi
@@ -220,9 +227,9 @@ look_at_remote() {
     [ "${found}" = "unknown" ] || { base_tip="${tip}"; return 0; }
   fi
   # Fetch when that is known to be a small step: in a full clone, or if a shallow
-  # one goes back to a commit of the base branch. Otherwise Git would send the
+  # one goes back to a commit shared with base.sha. Otherwise Git would send the
   # whole history, and the result would still be uncertain.
-  if [ ! -s "${shallow_file}" ] || git merge-base --is-ancestor "${PR_BASE_SHA}" "${head}" 2>/dev/null; then
+  if [ ! -s "${shallow_file}" ] || git merge-base "${head}" "${PR_BASE_SHA}" >/dev/null 2>&1; then
     echo "Fetching the base branch ${PR_BASE_REF}." >&2
     fetch "${remote}" "${tip}" || return 1
     look "${tip}"
@@ -246,8 +253,9 @@ reason="the merge base of HEAD and the base branch ${PR_BASE_REF}"
 
 # The pull request can be merged while this runs. HEAD is then part of the base
 # branch, which has a commit that brought it in: the oldest one on its first-parent
-# line that contains HEAD. Its first parent is the base branch before that. This
-# holds only if that line is the base branch's own, so it must contain base.sha.
+# line that contains HEAD. Its first parent is the base branch before that, assuming
+# no other branch forked from after base.sha merged HEAD and then became the base
+# branch. At least, that first parent must still contain base.sha.
 if [ "${found}" = "one" ] && [ "${bases}" = "${head}" ]; then
   merged_by="$(
     { git rev-list --ancestry-path "${head}..${base_tip}" && echo - && git rev-list --first-parent "${head}..${base_tip}"; } |

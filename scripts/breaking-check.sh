@@ -35,6 +35,14 @@ has_content() {
   [ -n "$(printf '%s' "$1" | tr -d '[:space:]')" ]
 }
 
+has_control_chars() {
+  local LC_ALL=C
+  case "$1" in
+    *[[:cntrl:]]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # protobuf | graphql | other (.json, .yaml, .yml and anything else)
 extension_kind() {
   local lower
@@ -72,16 +80,25 @@ export "GIT_CONFIG_VALUE_${git_settings}=explicit"
 export GIT_CONFIG_COUNT="$((git_settings + 1))"
 
 require_repository() {
-  local dir problem
+  local cwd dir git_dir problem
+  cwd="$(pwd && echo x)" || fail "could not read the working directory"
+  cwd="${cwd%$'\n'x}"
+  dir="$(pwd -P && echo x)" || fail "could not read the working directory"
+  dir="${dir%$'\n'x}"
+  if has_control_chars "${dir}" || has_control_chars "${cwd}"; then
+    fail "working-directory path contains a control character"
+  fi
   # Git before 2.38 does not know the setting, so look for such a directory as well.
-  dir="$(pwd -P)"
   while [ ! -e "${dir}/.git" ]; do
     if { [ -e "${dir}/HEAD" ] || [ -L "${dir}/HEAD" ]; } &&
-      { [ -e "${dir}/commondir" ] || { [ -e "${dir}/objects" ] && [ -e "${dir}/refs" ]; }; }; then
+      { [ -e "${dir}/commondir" ] || [ -L "${dir}/commondir" ] ||
+        { { [ -e "${dir}/objects" ] || [ -L "${dir}/objects" ]; } &&
+          { [ -e "${dir}/refs" ] || [ -L "${dir}/refs" ]; }; }; }; then
       fail "working-directory is inside a directory with the layout of a Git repository (${dir}). Use a directory of a normal checkout."
     fi
     [ "${dir}" != "/" ] || break
-    dir="$(dirname "${dir}")"
+    dir="${dir%/*}"
+    dir="${dir:-/}"
   done
   if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]; then
     problem="$(LC_ALL=C git rev-parse --is-inside-work-tree 2>&1 || true)"
@@ -90,7 +107,12 @@ require_repository() {
         fail "Git does not use this repository because another user owns it, which is common in container jobs. Run this in an earlier step: git config --global --add safe.directory \"\$(pwd)\" (in the repository's root)"
         ;;
     esac
-    fail "not inside a Git repository (working directory: $(pwd))"
+    fail "not inside a Git repository (working directory: ${cwd})"
+  fi
+  git_dir="$(git rev-parse --git-dir && echo x)" || fail "could not read the repository path"
+  git_dir="${git_dir%$'\n'x}"
+  if has_control_chars "${git_dir}"; then
+    fail "repository path contains a control character"
   fi
 }
 
@@ -99,8 +121,11 @@ require_repository() {
 state_dir=""
 state_paths=()
 save_state() {
-  local name path
-  state_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vimanam-git-state.XXXXXX")"
+  local name path tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  if has_control_chars "${tmp_root}"; then
+    fail "temporary directory path contains a control character"
+  fi
+  state_dir="$(mktemp -d "${tmp_root}/vimanam-git-state.XXXXXX")"
   for name in shallow FETCH_HEAD; do
     path="$(git rev-parse --git-path "${name}")"
     if [ -e "${path}" ]; then cp -p "${path}" "${state_dir}/${name}"; fi
@@ -145,6 +170,12 @@ PR_NUMBER="${PR_NUMBER:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
 [ -n "${SPEC}" ] || fail "spec is required"
+if has_control_chars "${SPEC}"; then
+  fail "spec path contains a control character"
+fi
+if [ -n "${BASE_REF}" ] && has_control_chars "${BASE_REF}"; then
+  fail "base-ref contains a control character"
+fi
 check_bool omit-surfaces "${OMIT_SURFACES}"
 check_bool exact-paths "${EXACT_PATHS}"
 check_bool report "${REPORT}"
@@ -259,6 +290,10 @@ echo "Base revision: $(git rev-parse --verify "${BASE_REF}^{commit}") (${base_re
 
 # One directory per invocation, so several specs in one job never overwrite each other.
 report_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vimanam-breaking-check.XXXXXX")"
+if has_control_chars "${report_dir}"; then
+  rm -rf "${report_dir}"
+  fail "temporary directory path contains a control character"
+fi
 json_out="${report_dir}/report.json"
 md_out="${report_dir}/report.md"
 

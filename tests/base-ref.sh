@@ -150,6 +150,14 @@ note other >/dev/null
 other_merge="$(merge "${topic}")"
 git push -q "${base_repo}" other
 
+# A commit whose header has an indented "parent" line (as in gpgsig or mergetag).
+indented_parent="$(
+  printf 'tree %s\nparent %s\nauthor A <a@example.invalid> 1 +0000\ncommitter A <a@example.invalid> 1 +0000\ngpgsig -----BEGIN-----\n parent %s\n -----END-----\n\nindented header\n' \
+    "$(git rev-parse "${new_base}^{tree}")" "${new_base}" "${topic}" |
+    git hash-object -t commit -w --stdin
+)"
+git push -q "${base_repo}" "${indented_parent}:refs/heads/indented"
+
 git tag -m "a tag" a-tag "${new_base}"
 git push -q "${base_repo}" a-tag
 
@@ -301,6 +309,13 @@ expect "test merge that only GITHUB_SHA identifies" 0 "Base revision: ${new_base
 clone 0 "${other_merge}"
 expect "a merge of the pull request head that is not the test merge" 0 "Base revision: ${new_base} (HEAD is not the test merge commit"
 
+clone 0 refs/heads/indented
+event pull_request "${indented_parent}"
+pr 1 "${topic}"
+expect "an indented parent line in a commit header is not a parent" 0 \
+  "::warning::HEAD does not contain the head of pull request #1" \
+  "Base revision: ${new_base} (HEAD is not the test merge commit"
+
 clone 1 refs/pull/1/merge
 git fetch -q --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
 git config remote.origin.tagOpt --tags
@@ -350,6 +365,27 @@ expect "pull request head at a sufficient depth, base branch fetched" 0 "Fetchin
 clone_state > "${dest}/after"
 holds "fetching the base branch leaves refs and depth alone" cmp "${dest}/before" "${dest}/after"
 
+clone 2 "${topic}"
+git fetch -q --no-tags --depth=2 origin "${release_before}"
+clone_state > "${dest}/before"
+event pull_request "${release_merge}"
+pr 9 "${topic}"
+pr_base="${release_before}"
+pr_base_ref=release
+expect "pull request head in a shallow clone when the base branch moved past base.sha" 0 \
+  "Fetching the base branch release" "Base revision: ${old_base}"
+clone_state > "${dest}/after"
+holds "fetching the moved base branch leaves refs and depth alone" cmp "${dest}/before" "${dest}/after"
+
+clone 1 "${topic}"
+git fetch -q --no-tags --depth=1 origin "${release_before}"
+event pull_request "${release_merge}"
+pr 9 "${topic}"
+pr_base="${release_before}"
+pr_base_ref=release
+expect "pull request head at depth 1 when base.sha is also shallow" 1 "too shallow" "${DEPTH_ADVICE}"
+holds "shallow failure does not fetch the whole base branch" bash -c '! grep -qF "Fetching the base branch" "$1"' _ "${log}"
+
 clone 1 "${topic}"
 event pull_request "${topic_merge}"
 pr 1 "${topic}"
@@ -389,10 +425,22 @@ offline
 expect "the base branch from the same fetch as HEAD, without access" 0 \
   "::warning::Could not read the base branch main. Using it as this checkout fetched it, at ${new_base}." \
   "Base revision: ${new_base} (HEAD is not the test merge commit"
+pr_base="${new_base}"
+printf "%s\t\tbranch 'main' of file://%s\n%s\t\t'refs/pull/2/head' of file://%s\n" \
+  "${old_base}" "${server}/acme/pets" "${updated}" "${server}/acme/pets" > .git/FETCH_HEAD
+expect "a base branch in FETCH_HEAD older than base.sha is not used" 1 "could not read the base branch main"
 online
 
 pr_base_ref=deleted
 expect "a base branch that does not exist" 1 "could not read the base branch deleted" "deleted or renamed" "Set base-ref"
+
+clone 0 "${updated}" "${fork_repo}"
+git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+event pull_request "${updated_merge}"
+pr 2 "${updated}"
+offline
+expect "a fork's base branch in FETCH_HEAD is not used" 1 "could not read the base branch main"
+online
 
 clone 0 refs/heads/other
 event pull_request "${topic_merge}"
@@ -410,6 +458,8 @@ pr_base_ref=release
 expect "a pull request that was merged meanwhile" 3 "Base revision: ${old_base} (HEAD is not the test merge commit" "merged HEAD)"
 pr_base="${release_before}"
 expect "the same, with the newest base.sha" 3 "Base revision: ${old_base} (HEAD is not the test merge commit"
+pr_base="${new_base}"
+expect "merged into a branch that does not contain base.sha" 1 "already part of the base branch release"
 
 clone 1 refs/heads/squashed
 event pull_request "${squashed}"
@@ -516,6 +566,28 @@ mkdir -p plain
 cd plain
 expect "a plain subdirectory works" 0 "Base revision: ${old_base}"
 cd "${work}"
+
+mkdir -p "${dest}/outside"
+cd "${dest}/outside"
+expect "outside a Git repository" 1 "not inside a Git repository"
+
+mkdir -p "${work}/trailing"$'\n' "${work}/line"$'\n::warning::injected'
+cd "${work}/trailing"$'\n'
+expect "working-directory with a trailing newline" 1 "working-directory path contains a control character"
+cd "${work}/line"$'\n::warning::injected'
+expect "working-directory with an embedded newline" 1 "working-directory path contains a control character"
+holds "the working-directory path is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+cd "${work}"
+
+spec_path=$'api/openapi.json\n::warning::injected'
+expect "spec path with a control character" 1 "spec path contains a control character"
+holds "the spec path is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+spec_path="${SPEC_PATH}"
+
+input=$'HEAD\n::warning::injected'
+expect "base-ref with a control character" 1 "base-ref contains a control character"
+holds "base-ref is not printed" bash -c '! grep -qF injected "$1"' _ "${log}"
+input=""
 
 # Every Git process gets the setting, next to those of the workflow, but no token.
 mkdir -p "${dest}/bin"
