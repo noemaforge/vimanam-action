@@ -85,7 +85,13 @@ else
 fi
 
 # Extract. dist nests the files under a vimanam-<triple>/ directory, so locate the binary.
-if [ "${ext}" = "zip" ]; then unzip -q "${archive}"; else tar -xf "${archive}"; fi
+# Windows runner images do not always have unzip. Windows' own tar reads zip files,
+# but Git Bash finds GNU tar first, which does not.
+if [ "${ext}" = "zip" ]; then
+  "$(cygpath -u "${SYSTEMROOT:?}")/System32/tar.exe" -xf "${archive}"
+else
+  tar -xf "${archive}"
+fi
 bin="$(find . -type f \( -name vimanam -o -name vimanam.exe \) | head -n 1)"
 if [ -z "${bin}" ]; then
   fail "vimanam binary not found inside ${archive}"
