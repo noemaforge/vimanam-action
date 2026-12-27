@@ -119,7 +119,7 @@ require_repository() {
   if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]; then
     problem="$(LC_ALL=C git rev-parse --is-inside-work-tree 2>&1 || true)"
     case "${problem}" in
-      *"dubious ownership"*)
+      *"dubious ownership"* | *"owned by someone else"*)
         fail "Git does not use this repository because another user owns it, which is common in container jobs. Run this in an earlier step: git config --global --add safe.directory \"\$(pwd)\" (in the repository's root)"
         ;;
     esac
@@ -182,6 +182,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Windows runners get docs mode only (see README). Refuse before any output.
 if [ "${RUNNER_OS:-}" = "Windows" ]; then

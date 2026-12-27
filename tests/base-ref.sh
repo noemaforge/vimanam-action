@@ -256,7 +256,7 @@ not_in_log() {
 no_temp_reports() {
   local files
   shopt -s nullglob
-  files=("${dest}"/vimanam-breaking-check.*)
+  files=("${dest}"/vimanam-breaking-check.* "${dest}"/vimanam-git-state.*)
   shopt -u nullglob
   [ "${#files[@]}" = 0 ]
 }
@@ -450,11 +450,11 @@ expect "the base branch from the same fetch as HEAD, without access" 0 \
 settings=("GITHUB_SERVER_URL=file://${server}/")
 expect "GITHUB_SERVER_URL with a trailing slash matches FETCH_HEAD" 0 \
   "Base revision: ${new_base} (HEAD is not the test merge commit"
-printf "%s\t\tbranch 'main' of ssh://git@ssh.github.com:443/acme/pets.git\n%s\t\t'refs/pull/2/head' of https://u:p@s@github.com/acme/pets.git\n" \
-  "${new_base}" "${updated}" > .git/FETCH_HEAD
+printf "%s\tnot-for-merge\ttag 'blob-tag' of https://github.com/acme/pets.GIT\n%s\t\tbranch 'main' of ssh://git@ssh.github.com:443/acme/pets.GIT\n%s\t\t'refs/pull/2/head' of https://u:p@s@github.com/acme/pets.git\n" \
+  "$(git rev-parse "${new_base}:${SPEC_PATH}")" "${new_base}" "${updated}" > .git/FETCH_HEAD
 settings=("GITHUB_SERVER_URL=https://github.com/" "GIT_TERMINAL_PROMPT=0")
 git remote set-url origin "https://u:p@s@127.0.0.1:1/acme/pets.git"
-expect "ssh.github.com:443 in FETCH_HEAD matches https://github.com/" 0 \
+expect "ssh.github.com:443 and non-commit tags in FETCH_HEAD work" 0 \
   "Base revision: ${new_base} (HEAD is not the test merge commit"
 git remote set-url origin "file://${base_repo}"
 settings=(TESTED=1)

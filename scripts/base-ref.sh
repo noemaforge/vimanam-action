@@ -79,7 +79,8 @@ fetch() {
 # https://github.com/o/r.git, git@github.com:o/r, ssh://git@github.com:22/o/r
 # and ssh://git@ssh.github.com:443/o/r are equal.
 repository_key() {
-  local url="${1%/}" host rest
+  local url host rest
+  url="$(lower "${1%/}")"
   url="${url%.git}"
   url="${url%/}"
   case "${url}" in
@@ -107,7 +108,6 @@ repository_key() {
       fi
       ;;
   esac
-  url="$(lower "${url}")"
   case "${url}" in
     ssh.github.com/*) url="${url#ssh.}" ;;
   esac
@@ -263,8 +263,16 @@ base_at_checkout() {
   if [ "${tip}" != "${PR_BASE_SHA}" ] && git merge-base --is-ancestor "${tip}" "${PR_BASE_SHA}" 2>/dev/null; then
     return 0
   fi
-  # Prints HEAD unless something in the list contains it.
-  line="$({ echo "${head}" && awk '{ print "^" $1 }' "${file}"; } | git rev-list --max-count=1 --stdin 2>/dev/null)" || return 0
+  # Prints HEAD unless something in the list contains it. Peel tags to commits and
+  # skip tags of blobs or trees, which would make `git rev-list` fail.
+  line="$(
+    {
+      echo "${head}"
+      awk '{ print $1 "^{commit}" }' "${file}" |
+        git cat-file --batch-check='%(objectname)' 2>/dev/null |
+        awk 'NF == 1 { print "^" $1 }'
+    } | git rev-list --max-count=1 --stdin 2>/dev/null
+  )" || return 0
   if [ -z "${line}" ]; then commit_of "${tip}"; fi
 }
 
@@ -329,6 +337,10 @@ if [ "${found}" = "one" ] && [ "${bases}" = "${head}" ]; then
   elif [ -n "${before}" ] && git merge-base --is-ancestor "${PR_BASE_SHA}" "${before}" 2>/dev/null; then
     look "${before}"
     reason="the merge base of HEAD and the base branch ${PR_BASE_REF} before ${merged_by} merged HEAD"
+  elif [ -n "${before}" ] && [ -s "${shallow_file}" ] &&
+    git rev-list "${before}" |
+      awk 'NR == FNR { cut[$1]; next } $1 in cut { hit = 1 } END { exit !hit }' "${shallow_file}" -; then
+    found=unknown
   fi
 fi
 
