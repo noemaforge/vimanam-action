@@ -22,7 +22,7 @@ inputs:
     required: false
     default: "auto"
   base-ref:
-    description: "breaking-check: the base revision (commit SHA, branch or tag). Defaults to the pull request base SHA, or the event's 'before' SHA on push. Requires history: check out with fetch-depth: 0"
+    description: "breaking-check: the base revision (commit SHA, branch or tag). On a pull request it defaults to the first parent of the test merge commit, or to the merge base with the base branch if something else is checked out; on push to the event's 'before' SHA; on merge_group to its base SHA. Requires history: check out with fetch-depth: 0"
     required: false
     default: ""
   proto-path:
@@ -125,7 +125,14 @@ runs:
       run: |
         case "${MODE}" in
           docs | breaking-check) ;;
-          *) echo "::error::mode must be docs or breaking-check (got '${MODE}')"; exit 1 ;;
+          *)
+            safe="$(printf '%s' "${MODE}" | LC_ALL=C tr '[:cntrl:]' '?')"
+            while [[ "${safe}" == *"##["* ]]; do
+              safe="${safe%%"##["*}## [${safe#*"##["}"
+            done
+            echo "::error::mode must be docs or breaking-check (got '${safe}')"
+            exit 1
+            ;;
         esac
 
     - name: Install vimanam
@@ -159,7 +166,15 @@ runs:
       working-directory: ${{ inputs.working-directory || '.' }}
       env:
         SPEC: ${{ inputs.spec }}
-        BASE_REF: ${{ inputs.base-ref || github.event.pull_request.base.sha || github.event.before }}
+        BASE_REF: ${{ inputs.base-ref }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_COMMITS: ${{ github.event.pull_request.commits }}
+        PR_MERGED: ${{ github.event.pull_request.merged }}
+        PR_MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        EVENT_BEFORE: ${{ github.event.before }}
         FORMAT: ${{ inputs.format }}
         PROTO_PATH: ${{ inputs.proto-path }}
         CONTRACT: ${{ inputs.contract }}

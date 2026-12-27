@@ -4,7 +4,9 @@
 # them, and fail the step on breaking changes (exit 3) unless told not to.
 #
 # Paths (SPEC, PROTO_PATH) are repository-relative to the repository that
-# contains the working directory. BASE_REF must be present in local history.
+# contains the working directory. BASE_REF must be present in local history. When
+# it is empty, base-ref.sh chooses the base from the event (its inputs are listed
+# there).
 # Outputs are empty when the check is skipped (a base revision of all zeros).
 #
 # Inputs (environment): SPEC, BASE_REF, FORMAT, PROTO_PATH, CONTRACT, BREAKING,
@@ -16,8 +18,21 @@ set -euo pipefail
 readonly COMMENT_LIMIT=60000
 readonly SUMMARY_LIMIT=900000
 
+# Neutralize control characters and `##[name]` runner commands, which GitHub
+# Actions obeys mid-line.
+safe_log() {
+  local LC_ALL=C text="$1"
+  if [[ "${text}" == *[[:cntrl:]]* ]]; then
+    text="$(printf '%s' "${text}" | LC_ALL=C tr '[:cntrl:]' '?')"
+  fi
+  while [[ "${text}" == *"##["* ]]; do
+    text="${text%%"##["*}## [${text#*"##["}"
+  done
+  printf '%s' "${text}"
+}
+
 fail() {
-  echo "::error::$*"
+  echo "::error::$(safe_log "$*")"
   exit 1
 }
 
@@ -33,10 +48,18 @@ has_content() {
   [ -n "$(printf '%s' "$1" | tr -d '[:space:]')" ]
 }
 
+has_control_chars() {
+  local LC_ALL=C
+  case "$1" in
+    *[[:cntrl:]]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # protobuf | graphql | other (.json, .yaml, .yml and anything else)
 extension_kind() {
   local lower
-  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  lower="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   case "${lower}" in
     *.proto | *.pb | *.bin | *.binpb | *.fds | *.protoset | *.desc | *.descriptor) echo protobuf ;;
     *.graphql | *.graphqls) echo graphql ;;
@@ -51,6 +74,116 @@ detect_format() {
     *) echo openapi ;;
   esac
 }
+
+# --- Git --------------------------------------------------------------------------
+
+# Only `gh` needs the token, so Git and vimanam run without it.
+TOKEN="${GH_TOKEN:-}"
+unset GH_TOKEN
+
+# Only use the repository that contains the checkout. Git also accepts a plain
+# directory with the layout of a repository, and a checkout can contain one. Turn
+# that off for every Git process, vimanam's included, after any setting that the
+# workflow made in the same way.
+git_settings="${GIT_CONFIG_COUNT:-0}"
+[[ "${git_settings}" =~ ^[0-9]{1,6}$ ]] || fail "GIT_CONFIG_COUNT is not a number"
+git_settings="$((10#${git_settings}))"
+export "GIT_CONFIG_KEY_${git_settings}=safe.bareRepository"
+export "GIT_CONFIG_VALUE_${git_settings}=explicit"
+export GIT_CONFIG_COUNT="$((git_settings + 1))"
+
+repo_checked=false
+require_repository() {
+  [ "${repo_checked}" != "true" ] || return 0
+  local common_dir cwd dir git_dir prefix problem
+  cwd="$(pwd && echo x)" || fail "could not read the working directory"
+  cwd="${cwd%$'\n'x}"
+  dir="$(pwd -P && echo x)" || fail "could not read the working directory"
+  dir="${dir%$'\n'x}"
+  if has_control_chars "${dir}" || has_control_chars "${cwd}"; then
+    fail "working-directory path contains a control character"
+  fi
+  # Git before 2.38 does not know the setting, so look for such a directory as well.
+  while [ ! -e "${dir%/}/.git" ]; do
+    prefix="${dir%/}"
+    if { [ -e "${prefix}/HEAD" ] || [ -L "${prefix}/HEAD" ]; } &&
+      { [ -e "${prefix}/commondir" ] || [ -L "${prefix}/commondir" ] ||
+        { { [ -e "${prefix}/objects" ] || [ -L "${prefix}/objects" ]; } &&
+          { [ -e "${prefix}/refs" ] || [ -L "${prefix}/refs" ]; }; }; }; then
+      fail "working-directory is inside a directory with the layout of a Git repository (${dir}). Use a directory of a normal checkout."
+    fi
+    [ "${dir}" != "/" ] || break
+    dir="${dir%/*}"
+    dir="${dir:-/}"
+  done
+  if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]; then
+    problem="$(LC_ALL=C git rev-parse --is-inside-work-tree 2>&1 || true)"
+    case "${problem}" in
+      *"dubious ownership"* | *"owned by someone else"*)
+        fail "Git does not use this repository because another user owns it, which is common in container jobs. Run this in an earlier step: git config --global --add safe.directory \"\$(pwd)\" (in the repository's root)"
+        ;;
+    esac
+    fail "not inside a Git repository (working directory: ${cwd})"
+  fi
+  git_dir="$(git rev-parse --git-dir && echo x)" || fail "could not read the repository path"
+  git_dir="${git_dir%$'\n'x}"
+  common_dir="$(git rev-parse --git-common-dir && echo x)" || fail "could not read the repository path"
+  common_dir="${common_dir%$'\n'x}"
+  if has_control_chars "${git_dir}" || has_control_chars "${common_dir}"; then
+    fail "repository path contains a control character"
+  fi
+  repo_checked=true
+}
+
+# Finding the base of a pull request can fetch. That changes which commits a shallow
+# clone shows, for every branch in it. Later steps must find the clone as it was.
+state_dir=""
+state_paths=()
+report_dir=""
+outputs_written=false
+save_state() {
+  local name path tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  if has_control_chars "${tmp_root}"; then
+    fail "temporary directory path contains a control character"
+  fi
+  state_dir="$(mktemp -d "${tmp_root}/vimanam-git-state.XXXXXX")"
+  for name in shallow FETCH_HEAD; do
+    path="$(git rev-parse --git-path "${name}" && echo x)" || fail "could not read the repository path"
+    path="${path%$'\n'x}"
+    if has_control_chars "${path}"; then
+      fail "repository path contains a control character"
+    fi
+    if [ -e "${path}" ]; then cp -p "${path}" "${state_dir}/${name}"; fi
+    state_paths+=("${path}")
+  done
+}
+restore_state() {
+  local path saved
+  for path in ${state_paths[@]+"${state_paths[@]}"}; do
+    saved="${state_dir}/$(basename "${path}")"
+    if [ ! -e "${saved}" ]; then
+      rm -f "${path}" ||
+        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show different history than before."
+    elif ! cmp -s "${saved}" "${path}"; then
+      { cp -p "${saved}" "${path}.vimanam" && mv -f "${path}.vimanam" "${path}"; } || {
+        rm -f "${path}.vimanam" 2>/dev/null || true
+        echo "::warning::Could not restore $(safe_log "${path}"); the clone may show different history than before."
+      }
+    fi
+  done
+  rm -rf "${state_dir}"
+}
+cleanup() {
+  if [ -n "${state_dir}" ]; then
+    restore_state
+  fi
+  if [ "${outputs_written}" != "true" ] && [ -n "${report_dir}" ]; then
+    rm -rf "${report_dir}"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Windows runners get docs mode only (see README). Refuse before any output.
 if [ "${RUNNER_OS:-}" = "Windows" ]; then
@@ -75,6 +208,15 @@ PR_NUMBER="${PR_NUMBER:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
 [ -n "${SPEC}" ] || fail "spec is required"
+if has_control_chars "${SPEC}"; then
+  fail "spec path contains a control character"
+fi
+if [ -n "${BASE_REF}" ] && has_control_chars "${BASE_REF}"; then
+  fail "base-ref contains a control character"
+fi
+if [ -n "${PR_NUMBER}" ] && [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+  fail "pull_request.number is not a number"
+fi
 check_bool omit-surfaces "${OMIT_SURFACES}"
 check_bool exact-paths "${EXACT_PATHS}"
 check_bool report "${REPORT}"
@@ -164,22 +306,35 @@ fi
 
 # --- Resolve the base revision ------------------------------------------------
 
+base_reason="the base-ref input"
 if [ -z "${BASE_REF}" ]; then
-  fail "no base revision: base-ref is required outside pull_request and push events"
+  if [ -n "${PR_HEAD_SHA:-}" ]; then
+    require_repository
+    save_state
+  fi
+  # Two lines: the commit and the reason. The script reports its own errors.
+  chosen="$(bash "$(dirname "${BASH_SOURCE[0]}")/base-ref.sh")" || exit 1
+  BASE_REF="${chosen%%$'\n'*}"
+  base_reason="${chosen#*$'\n'}"
 fi
 if [[ "${BASE_REF}" =~ ^0+$ ]]; then
   echo "::notice::The base revision is all zeros (a new branch has no earlier commit); skipping the breaking-change check."
   exit 0
 fi
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "not inside a Git repository (working directory: $(pwd))"
+require_repository
 if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
   fail "base revision ${BASE_REF} is not in the local history. Check out with 'fetch-depth: 0' (or fetch the base commit) before this step."
 fi
+echo "Base revision: $(git rev-parse --verify "${BASE_REF}^{commit}") (${base_reason})"
 
 # --- Build the arguments -----------------------------------------------------
 
 # One directory per invocation, so several specs in one job never overwrite each other.
-report_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vimanam-breaking-check.XXXXXX")"
+tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+if has_control_chars "${tmp_root}"; then
+  fail "temporary directory path contains a control character"
+fi
+report_dir="$(mktemp -d "${tmp_root}/vimanam-breaking-check.XXXXXX")"
 json_out="${report_dir}/report.json"
 md_out="${report_dir}/report.md"
 
@@ -249,6 +404,7 @@ read -r breaking non_breaking review <<< "${counts}"
   echo "json-report=${json_out}"
   echo "markdown-report=${md_out}"
 } >> "${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}"
+outputs_written=true
 
 echo "vimanam diff: ${breaking} breaking, ${non_breaking} non-breaking, ${review} review"
 
@@ -282,13 +438,13 @@ post_comment() {
   } > "${body}" || return 1
 
   # Explicit checks: errexit does not apply inside a function called from `if !`.
-  ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+  ids="$(GH_TOKEN="${TOKEN}" gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
     --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id")" || return 1
   existing="$(printf '%s\n' "${ids}" | head -n 1)"
   if [ -n "${existing}" ]; then
-    gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F "body=@${body}" >/dev/null || return 1
+    GH_TOKEN="${TOKEN}" gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F "body=@${body}" >/dev/null || return 1
   else
-    gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F "body=@${body}" >/dev/null || return 1
+    GH_TOKEN="${TOKEN}" gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F "body=@${body}" >/dev/null || return 1
   fi
 }
 

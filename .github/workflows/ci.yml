@@ -8,13 +8,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # Same-repository runs use the organization's Apple silicon runner; fork pull
+    # requests stay on GitHub-hosted runners so untrusted code never runs locally.
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository) &&
+          'noemaforge-macos-arm64' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,7 +32,7 @@ jobs:
 
       - name: ShellCheck
         if: runner.os == 'Linux'
-        run: shellcheck -s bash scripts/*.sh tests/make-fixture-repo.sh
+        run: shellcheck -s bash scripts/*.sh tests/*.sh
 
       # Docs mode (all platforms)
       - name: Generate OpenAPI docs
@@ -214,3 +224,56 @@ jobs:
           working-directory: ${{ runner.temp }}/fixture-repo
           base-ref: ${{ steps.fixture.outputs.head }}
           spec: api/openapi.json
+
+      # The default base revision
+      - name: Test how the base revision is chosen
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TEST_DIR: ${{ runner.temp }}/base-ref-tests
+        run: bash tests/base-ref.sh "${TEST_DIR}"
+
+      # On a pull request, run without base-ref: first the default checkout
+      # (the test merge, one commit), then the pull request's head.
+      - name: Check out as a workflow does by default
+        if: runner.os != 'Windows' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: test-merge
+      - name: Gate the test merge
+        if: runner.os != 'Windows' && github.event_name == 'pull_request'
+        id: gate-test-merge
+        uses: ./
+        with:
+          mode: breaking-check
+          working-directory: test-merge
+          spec: tests/fixtures/base/openapi.json
+          fail-on-breaking: false
+      - name: Check out the pull request head
+        if: runner.os != 'Windows' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pull-request-head
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Gate the pull request head
+        if: runner.os != 'Windows' && github.event_name == 'pull_request'
+        id: gate-head
+        uses: ./
+        with:
+          mode: breaking-check
+          working-directory: pull-request-head
+          spec: tests/fixtures/base/openapi.json
+          fail-on-breaking: false
+      - name: Assert that both were compared
+        if: runner.os != 'Windows' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TEST_MERGE_REPORT: ${{ steps.gate-test-merge.outputs.json-report }}
+          HEAD_REPORT: ${{ steps.gate-head.outputs.json-report }}
+        run: |
+          set -euo pipefail
+          test -s "${TEST_MERGE_REPORT}"
+          test -s "${HEAD_REPORT}"
+          # Checked out with one commit. The action needed more, and put it back.
+          test "$(git -C test-merge rev-list --count HEAD)" = 1

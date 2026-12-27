@@ -23,7 +23,7 @@ Keep the `# v2` comment so the version stays readable. Dependabot and Renovate b
 
 The check compares the spec at the pull request's base with `HEAD`, using
 `vimanam diff --from-ref <base> --to-ref HEAD`. It needs the base commit in the local history, so
-check out with `fetch-depth: 0`.
+check out with `fetch-depth: 0`. See [how the base is chosen](#how-the-base-is-chosen).
 
 ```yaml
 name: API compatibility gate
@@ -68,6 +68,68 @@ jobs:
 The step fails (exit `3`) when a breaking change is found, after the reports are written. The
 Markdown report goes to the job summary, and to one pull request comment that is updated on each push
 when `comment: true`.
+
+### How the base is chosen
+
+`base-ref` always wins. Without it, the base depends on the event and on what is checked out:
+
+| Event | Checked out | Base |
+| --- | --- | --- |
+| `pull_request` (and review events) | the test merge commit (the default of `actions/checkout`) | its first parent, `HEAD^1`: the base branch that the pull request is merged into (if the target branch was just changed, this is still the previous target until GitHub updates the test merge) |
+| `pull_request` (and review events) | the pull request's head, or anything else | the merge base of `HEAD` and the base branch |
+| `pull_request_target` | the base branch (the default of `actions/checkout`) | none: the step fails, because the pull request is not checked out |
+| `pull_request_target` | the pull request | as for `pull_request`. Read [the warning](#limitations) first |
+| `merge_group` | any | the event's `base_sha` |
+| `push` | any | the event's `before`. The check is skipped when the push creates a branch |
+| others | any | none: set `base-ref` |
+
+If the pull request is already merged:
+
+- When `HEAD` is the merge commit on the base branch (or in a `closed` event, the commit of a one-commit pull
+  request that was squashed or rebased), the base is `HEAD^1`, the base branch right before that merge.
+- When `HEAD` is the pull request's head and it was merged with a merge commit, the base is the merge base of
+  `HEAD` and the base branch as it was before that merge (assuming it was merged directly into the base branch,
+  not into another branch that later became the base branch). When it was squashed or rebased, `HEAD` is not on
+  the base branch, so the normal merge base with the base branch applies.
+- When `HEAD` is on the base branch after a multi-commit squash or rebase, or at a later commit on the base
+  branch, the step fails and asks for `base-ref`.
+
+The log names the base and the reason, for example
+`Base revision: 2f1bd08… (HEAD is the test merge commit of pull request #7; …)`.
+
+The base is not simply `github.event.pull_request.base.sha`. That commit can be older than the base
+branch in the checkout, and changes that others already merged would then look like part of the pull request.
+
+The commit that the examples on this page pin does not have these rules yet: it always compares a pull
+request with `base.sha`. With that commit, set `base-ref: HEAD^1` and keep the default checkout with
+`fetch-depth: 0`.
+
+**Checkout depth.** Use `fetch-depth: 0`. With less history:
+
+- For a test merge commit, the action fetches the missing parent commits itself. This also works with the
+  default depth of 1. If the pull request renames the spec in several steps, use `fetch-depth: 0`.
+- For anything else on a pull request, the clone must go back far enough to be sure of the merge base, and in
+  a shallow clone must share a commit with `base.sha` (a shallow checkout of the pull request alone will not
+  have `base.sha` once the base branch has moved past the fork point, so the step fails and asks for
+  `fetch-depth: 0`).
+- For `push` and `merge_group`, the base commit must be in the clone.
+
+After the step, the clone shows the same history and the same branches as before.
+
+**Access to the base branch.** When the test merge commit is not checked out, the action asks the base
+repository for the current base branch. It does not trust `origin/<branch>` in the clone, which can be old in
+a reused workspace. This uses the credentials that `actions/checkout` keeps by default. If the base
+repository cannot be read, the action prints a warning and uses the base branch from the checkout, but only
+if the same fetch also brought `HEAD` (do not combine separate fetches with `git fetch --append`, and avoid custom SSH host aliases other than `ssh.github.com` that do not match `GITHUB_SERVER_URL`). In a private repository with `persist-credentials: false`:
+
+- The test merge commit needs `fetch-depth: 0`.
+- A branch of the same repository, or `ref: refs/pull/<number>/head`, needs `fetch-depth: 0`.
+- A checkout of a fork needs `base-ref`. So does the head commit of a fork's pull request when it is checked
+  out by its SHA; `ref: refs/pull/<number>/head` avoids that.
+
+**When the step fails.** The action does not guess. Besides the cases above, the step fails and asks for
+`base-ref` when `HEAD` and the base branch have more than one merge base (criss-cross merges) or none. It
+prints a warning when `HEAD` does not contain the pull request's head commit.
 
 ### Formats
 
@@ -153,7 +215,7 @@ After install, the action checks that the binary reports the version it was aske
 | `spec` | both | — | `docs`: path to the spec. `breaking-check`: repository-relative path at `HEAD` (renames are followed back to the base) |
 | `working-directory` | both | `.` | Where vimanam runs. In `breaking-check` it selects the Git repository; `spec` and `proto-path` are relative to that repository's root |
 | `format` | breaking-check | `auto` | `auto`, `openapi`, `protobuf` or `graphql`. An explicit format must match the file extension |
-| `base-ref` | breaking-check | pull request base SHA, or the push event's `before` | Base revision (commit, branch or tag). Needs history: `fetch-depth: 0` |
+| `base-ref` | breaking-check | [depends on the event](#how-the-base-is-chosen) | Base revision (commit, branch or tag). Always wins when set. Needs history: `fetch-depth: 0` |
 | `contract` | breaking-check | `2` | JSON contract version (`1` is OpenAPI-only) |
 | `breaking` | breaking-check | `all` | Protobuf gate scope: `all`, `wire` or `source` |
 | `omit-surfaces` | breaking-check | `true` | Leave the full contract surfaces out of the JSON report (contract 2) |
@@ -173,7 +235,7 @@ After install, the action checks that the binary reports the version it was aske
 | `verify-attestation` | both | `true` | See [Verification](#verification-of-the-vimanam-binary) |
 | `token` | both | `${{ github.token }}` | Token for downloads, attestation checks and the pull request comment |
 
-In `breaking-check`, `extra-args` may not set flags the action manages (`--format`, `-o`, `--from-ref`,
+In `breaking-check`, `extra-args` may not set flags the action manages (`--format`, `-o`, `--output`, `--from-ref`,
 `--to-ref`, `--spec`, `--from-spec`, `--to-spec`, `--fail-on-breaking`, `--contract`, `--breaking`,
 `--omit-surfaces`, `--exact-paths`, `--report`, `--exclude-extension`, `--include-extensions`, `-I`,
 `--proto-path`, `--old-proto-path`, `--new-proto-path`). Use the dedicated input instead.
@@ -218,6 +280,17 @@ Other combinations (for example Windows ARM) have no prebuilt binary, and the ac
 - `breaking-check` compares Git revisions. It does not compare two directories or files on disk.
 - `comment: true` only works on `pull_request` events. On a fork's pull request the token is read-only, so
   the comment is skipped with a warning and the gate still applies.
+- `breaking-check` needs the pull request to be checked out. `pull_request_target` checks out the base
+  branch, so use `pull_request`.
+- **Do not check out a pull request in a `pull_request_target` workflow unless you must.** That workflow has
+  the base repository's secrets and often a token that can write, while the files come from anyone who can
+  open a pull request. No step may run or trust those files: no builds, no scripts, no local actions. Set
+  `persist-credentials: false` and the smallest `permissions`. If you only want the comment on pull requests
+  from forks, run the check on `pull_request` and post its report from a separate `workflow_run` workflow.
+- `breaking-check` only uses the repository that contains the checkout. It fails if `working-directory` is
+  inside a directory that itself has the layout of a Git repository, such as a bare one.
+- In a container job, Git can refuse a repository that another user owns. Add it to `safe.directory` in an
+  earlier step.
 - On a push that creates a branch (the base is all zeros), the check is skipped with a notice.
 
 ## Pinning other actions
